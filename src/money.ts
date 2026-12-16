@@ -1,7 +1,10 @@
+import { saveBrowserWrite } from "./browser-ledger";
 import { RESCUES } from "../shared/codes";
+import { LOCAL_BOT_TOKEN } from "../shared/bot";
+import type { WriteBody } from "../shared/ledger";
 import { h, money } from "./dom";
 
-type Config = { turnstileSiteKey: string; testWidget: boolean; simulated: boolean };
+type Config = { turnstileSiteKey: string; testWidget: boolean; simulated: boolean; botCheck?: "turnstile" | "local" };
 type SubmitResult = {
   ok?: boolean;
   id?: string;
@@ -13,6 +16,7 @@ type SubmitResult = {
 };
 
 let configPromise: Promise<Config> | null = null;
+let browserLedger = false;
 let scriptPromise: Promise<void> | null = null;
 const widgets: string[] = [];
 
@@ -47,10 +51,19 @@ declare global {
 }
 
 function loadConfig(): Promise<Config> {
-  configPromise ??= fetch("/api/config").then((res) => {
-    if (!res.ok) throw new Error("Could not load the form config.");
-    return res.json() as Promise<Config>;
-  });
+  configPromise ??= fetch("/api/config")
+    .then(async (res) => {
+      if (!res.ok) throw new Error("Could not load the form config.");
+      const data = (await res.json()) as Config;
+      if (!data || (data.botCheck !== "local" && data.botCheck !== "turnstile" && !data.turnstileSiteKey)) {
+        throw new Error("Could not load the form config.");
+      }
+      return data;
+    })
+    .catch(() => {
+      browserLedger = true;
+      return { turnstileSiteKey: "", testWidget: false, simulated: true, botCheck: "local" as const };
+    });
   return configPromise;
 }
 
@@ -84,14 +97,15 @@ export async function mountMoneyForm(
 ): Promise<void> {
   host.replaceChildren(h("p", { class: "hint" }, "Loading the bot check…"));
   let config: Config;
+  const localCheck = () => config.botCheck === "local";
   try {
     config = await loadConfig();
-    await loadScript();
+    if (!localCheck()) await loadScript();
   } catch (error) {
     host.replaceChildren(h("p", { class: "warning", role: "alert" }, error instanceof Error ? error.message : "The form could not start."));
     return;
   }
-  if (!config.turnstileSiteKey || !window.turnstile) {
+  if (!localCheck() && (!config.turnstileSiteKey || !window.turnstile)) {
     host.replaceChildren(
       h(
         "p",
@@ -103,6 +117,7 @@ export async function mountMoneyForm(
   }
 
   const tokenBox = { turnstile: "", form: "", widget: "" };
+  const openedAt = Date.now();
   const status = h("p", { class: "form-status", role: "status", "aria-live": "polite" });
   const rescue = h("select", { id: `rescue-${options.kind}` }) as HTMLSelectElement;
   for (const item of RESCUES) {
@@ -116,6 +131,15 @@ export async function mountMoneyForm(
   const honeypot = h("input", { type: "text", tabindex: "-1", autocomplete: "off" }) as HTMLInputElement;
   const honeypotWrap = h("label", { class: "hp" }, "Website", honeypot);
   const widget = h("div", { class: "turnstile" });
+  const human = h("input", { type: "checkbox", id: `human-${options.kind}` }) as HTMLInputElement;
+  const humanRow = localCheck()
+    ? h(
+        "label",
+        { class: "choice" },
+        human,
+        "I am a person submitting a simulated gift. This host has no Turnstile widget, so this box is the bot check.",
+      )
+    : null;
   const button = h("button", { type: "submit", class: "button" }, labelFor(options.kind)) as HTMLButtonElement;
 
   let amount: HTMLInputElement | null = null;
@@ -164,8 +188,18 @@ export async function mountMoneyForm(
     options.kind === "card" ? null : h("label", { class: "field" }, "Your name on the receipt", name),
     cardFields,
     honeypotWrap,
-    widget,
-    config.testWidget ? h("p", { class: "hint" }, "This browser is using Cloudflare's always-pass test widget.") : h("p", { class: "hint" }, "Cloudflare Turnstile checks this submit. Very fast submits are saved but held out of the public totals."),
+    localCheck() ? humanRow : widget,
+    localCheck()
+      ? h(
+          "p",
+          { class: "hint" },
+          browserLedger
+            ? "Bot check: the box above. This host has no pledge server, so the simulated ledger stays in this browser."
+            : "Bot check: the box above, a short wait, and a limit on repeats. Very fast submits are saved but held out of the public totals.",
+        )
+      : config.testWidget
+        ? h("p", { class: "hint" }, "This browser is using Cloudflare's always-pass test widget.")
+        : h("p", { class: "hint" }, "Cloudflare Turnstile checks this submit. Very fast submits are saved but held out of the public totals."),
     button,
     status,
   );
@@ -173,8 +207,13 @@ export async function mountMoneyForm(
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     status.textContent = "";
-    if (!tokenBox.turnstile || !tokenBox.form) {
-      status.textContent = "Wait for the bot check to finish.";
+    const botToken = localCheck() ? (human.checked ? LOCAL_BOT_TOKEN : "") : tokenBox.turnstile;
+    if (!tokenBox.form) {
+      status.textContent = "The form is still starting.";
+      return;
+    }
+    if (!botToken) {
+      status.textContent = localCheck() ? "Tick the box that says you are a person." : "Wait for the bot check to finish.";
       return;
     }
     if (options.kind === "donation") {
@@ -190,7 +229,7 @@ export async function mountMoneyForm(
         rescueId: rescue.value,
         petName: options.petName(),
         displayName: name.value,
-        turnstileToken: tokenBox.turnstile,
+        turnstileToken: botToken,
         formToken: tokenBox.form,
         honeypot: honeypot.value,
       };
@@ -209,13 +248,21 @@ export async function mountMoneyForm(
         payload.waitBand = options.waitBand?.() ?? "";
         payload.photoJpeg = await options.photoJpeg?.();
       }
-      const response = await fetch(path, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const body = (await response.json()) as SubmitResult;
-      if (!response.ok || !body.ok) {
+      let body: SubmitResult;
+      if (browserLedger) {
+        payload.kind = options.kind === "donation" ? "donation" : options.kind;
+        const saved = saveBrowserWrite(payload as WriteBody, openedAt);
+        body = saved.ok ? saved : { ok: false, error: saved.error };
+      } else {
+        const response = await fetch(path, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        body = (await response.json()) as SubmitResult;
+        if (!response.ok) body.ok = false;
+      }
+      if (!body.ok) {
         status.textContent = body.error || "Could not save.";
         return;
       }
@@ -235,21 +282,27 @@ export async function mountMoneyForm(
   });
 
   host.replaceChildren(form);
+  if (browserLedger) {
+    tokenBox.form = "browser-local";
+    return;
+  }
   try {
     const issued = await fetch("/api/form-token").then((res) => res.json() as Promise<{ id?: string; error?: string }>);
     if (!issued.id) throw new Error(issued.error || "Could not start the form.");
     tokenBox.form = issued.id;
-    widgets.push(
-      window.turnstile.render(widget, {
-      sitekey: config.turnstileSiteKey,
-      callback: (token) => {
-        tokenBox.turnstile = token;
-      },
-      "error-callback": () => {
-        status.textContent = "The bot check failed to run.";
-      },
-    }),
-    );
+    if (!localCheck() && window.turnstile) {
+      widgets.push(
+        window.turnstile.render(widget, {
+          sitekey: config.turnstileSiteKey,
+          callback: (token) => {
+            tokenBox.turnstile = token;
+          },
+          "error-callback": () => {
+            status.textContent = "The bot check failed to run.";
+          },
+        }),
+      );
+    }
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "The bot check did not start.";
   }

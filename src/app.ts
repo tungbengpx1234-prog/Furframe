@@ -20,6 +20,7 @@ import {
   type Outlook,
   type PhotoRead,
 } from "./ml/engine";
+import { loadImpact as loadImpactData, localCard } from "./browser-ledger";
 import { clearMoneyWidgets, mountMoneyForm } from "./money";
 import { drawAdoptionCard, drawEnhanced, drawPoster } from "./render";
 import { CREDITS, SAMPLES, type Sample } from "./samples";
@@ -978,15 +979,7 @@ export class App {
 
   private async loadImpact(host: HTMLElement) {
     try {
-      const data = (await fetch("/api/impact").then((res) => res.json())) as {
-        pledgeCount: number;
-        monthlyCents: number;
-        donationCount: number;
-        donationCents: number;
-        cards: number;
-        flagged: number;
-        rescues: { rescue: string; monthlyCents: number; pledgeCount: number; donationCents: number; donationCount: number; cards: number }[];
-      };
+      const data = await loadImpactData();
       const rows = data.rescues.length
         ? h(
             "ul",
@@ -1000,10 +993,12 @@ export class App {
             ),
           )
         : h("p", {}, "No simulated gifts yet. A pledge you submit, after the bot check, shows up here if it is not held.");
-      host.replaceChildren(
+      const nodes: Node[] = [
         h("p", {}, `${data.pledgeCount} pledges, ${money(data.monthlyCents)} a month. ${data.donationCount} one-time simulated gifts, ${money(data.donationCents)}. ${data.cards} cards. ${data.flagged} held for review.`),
-        rows,
-      );
+      ];
+      if (data.local) nodes.push(h("p", { class: "hint" }, "Saved in this browser only. Another device will not see these rows."));
+      nodes.push(rows);
+      host.replaceChildren(...nodes);
     } catch {
       host.replaceChildren(h("p", { class: "warning" }, "The ledger could not be loaded."));
     }
@@ -1149,7 +1144,7 @@ export class App {
         h("li", {}, "Score the Eiffel Tower. You should see “no dog or cat found”, and the page should still show a number."),
         h("li", {}, "Score the spaniel sample. The listing is thin on purpose. The what-if list should suggest concrete field changes and show a new probability."),
         h("li", {}, "Use Retake and compare the appeal delta. The app will not claim a flag is worth “+X points”."),
-        h("li", {}, "Open the card, download the PNG, and publish a share link if you want. The pledge form uses Cloudflare Turnstile."),
+        h("li", {}, "Open the card, download the PNG, and publish a share link if you want. The pledge form uses Cloudflare Turnstile when this server has a widget, and an on-page person check when it does not."),
         h("li", {}, "Open Portrait pack and submit the test card 4242 4242 4242 4242. The receipt says simulated."),
         h("li", {}, "Open Impact. Held records are excluded from the totals."),
       ),
@@ -1176,7 +1171,7 @@ export class App {
       h("p", {}, "Photo scoring happens in this browser. The image is not sent to a server unless you press Publish share link. That upload is a resized JPEG of the card photo plus the name, a short story, and the scores."),
       h("p", {}, "A simulated pledge stores the pet name, the fictional rescue, the amount, an optional display name, and whether the bot check held it. The IP address is hashed and not stored in the clear. Card numbers are not sent."),
       h("p", {}, "The listing form is kept in this browser's session storage so a refresh does not clear it. Photos are not stored there."),
-      h("p", {}, "There is no account and no ad tracker. Cloudflare may see the Turnstile check, which is how the bot test works."),
+      h("p", {}, "There is no account and no ad tracker. When Turnstile is configured, Cloudflare sees that bot check. When it is not, the check stays on this page."),
     );
   }
 
@@ -1197,20 +1192,37 @@ export class App {
       return;
     }
     try {
-      const response = await fetch(`/api/cards/${encodeURIComponent(id)}`);
-      const card = (await response.json()) as {
-        error?: string;
+      type CardView = {
         pet_name?: string;
         story?: string;
         appeal?: number | null;
         p30?: number | null;
         wait_band?: string;
-        photo_jpeg?: string;
+        photo_jpeg?: string | null;
         rescue_name?: string;
+        error?: string;
       };
-      if (!response.ok) {
-        host.replaceChildren(h("p", { class: "warning" }, card.error || "Card not found."));
-        return;
+      let card: CardView | null = null;
+      const response = await fetch(`/api/cards/${encodeURIComponent(id)}`);
+      if (response.ok) {
+        const remote = (await response.json()) as CardView;
+        if (remote.pet_name) card = remote;
+      }
+      if (!card) {
+        const stored = localCard(id);
+        if (!stored) {
+          host.replaceChildren(h("p", { class: "warning" }, "Card not found."));
+          return;
+        }
+        card = {
+          pet_name: stored.petName,
+          story: stored.story,
+          appeal: stored.appeal,
+          p30: stored.p30,
+          wait_band: stored.waitBand,
+          photo_jpeg: stored.photoJpeg,
+          rescue_name: stored.rescueName,
+        };
       }
       const cardNodes: Node[] = [h("p", { class: "sim-pill" }, "Simulated card")];
       if (card.photo_jpeg) {

@@ -1,4 +1,5 @@
 import { heuristicFlags, parseWrite, WRITE_LIMIT, WRITE_WINDOW_MS, type WriteBody } from "../shared/ledger";
+import { allowsWrite } from "../shared/origin";
 import { verifyTurnstile } from "../shared/turnstile";
 
 export interface Env {
@@ -67,15 +68,7 @@ async function hashIp(ip: string): Promise<string> {
 }
 
 function sameOrigin(request: Request): boolean {
-  const fetchSite = request.headers.get("sec-fetch-site");
-  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
-  const origin = request.headers.get("origin");
-  if (!origin) return fetchSite === "same-origin" || fetchSite === "none" || request.method === "GET";
-  try {
-    return new URL(origin).host === new URL(request.url).host;
-  } catch {
-    return false;
-  }
+  return allowsWrite(request.headers);
 }
 
 async function impact(env: Env): Promise<Response> {

@@ -16,7 +16,7 @@ A pet owner uses the same coach and can open a Portrait Pack: a center-focus pho
 
 Two payers, both meant for rescues. Owners pay what they want for the Portrait Pack. Supporters pledge a small monthly amount tied to one pet. In a production deployment the shelter or PetFinder.my would be the merchant of record, and the gift would land in that organization's existing account. This app would only record which pet the gift was for.
 
-**On this demo, no money moves.** Checkout, pledges, receipts, and the impact ledger are simulated and labeled on every page. Rescue names are fictional. The test card `4242 4242 4242 4242` is checked in the browser and never sent. Writes require Cloudflare Turnstile, a same-origin check, a 10-write / 10-minute limit, a honeypot, and a form token. Submits under two seconds, duplicates, and honeypot hits are stored and excluded from the public totals. The IP is hashed.
+**On this demo, no money moves.** Checkout, pledges, receipts, and the impact ledger are simulated and labeled on every page. Rescue names are fictional. The test card `4242 4242 4242 4242` is checked in the browser and never sent. Writes require a bot check (Cloudflare Turnstile when configured, otherwise an on-page person checkbox), a same-origin check, a 10-write / 10-minute limit, a honeypot, and a form token. Submits under two seconds, duplicates, and honeypot hits are stored and excluded from the public totals. The IP is hashed.
 
 ## Models in the product
 

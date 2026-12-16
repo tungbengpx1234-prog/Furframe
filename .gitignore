@@ -4,6 +4,7 @@ public/ort
 .wrangler
 .dev-data
 .pglite
+build
 *.log
 .DS_Store
 .dev.vars

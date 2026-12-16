@@ -19,7 +19,9 @@ Entrant: Tung Luu (Kaggle `tungluuvn`), solo, Vietnam. The app was built with AI
 
 ## Try it
 
-The intended public address is `https://furframe.tungbengpx1.workers.dev`, a new Worker named `furframe` on the existing Cloudflare account. It does not replace the other Workers on that account. Deploy with `npm run deploy` after `wrangler login`, then set `TURNSTILE_SITE_KEY` in `wrangler.toml` and `TURNSTILE_SECRET` with `wrangler secret put`. Until that deploy is done, run `npm run dev` and open http://127.0.0.1:5173 .
+The intended Cloudflare address is `https://furframe.tungbengpx1.workers.dev`, a new Worker named `furframe` on the existing Cloudflare account. It does not replace the other Workers on that account. Deploy with `npm run deploy` after `wrangler login`, then set `TURNSTILE_SITE_KEY` in `wrangler.toml` and `TURNSTILE_SECRET` with `wrangler secret put`. The Cloudflare API is not authenticated from this environment yet, so that Worker is not deployed.
+
+`npm run build && npm start` serves the built app and the pledge API. Without that API, checkout and pledges still complete and the simulated ledger stays in the browser.
 
 Choose **Try the Labrador sample** and wait for the first score. The fast model is about 5.6 MB and the adoption model about 5.8 MB, plus about 11 MB of WebAssembly, cached after the first visit. Pro mode is optional and about 22 MB.
 
@@ -34,7 +36,7 @@ Judges can follow `/judges` with no login. Sample photos, the test card number, 
 | What-if reruns and retake deltas | Receipts and the impact totals |
 | Adoption card PNG download | The three rescue names |
 
-A pledge, checkout, or published card is stored only after Cloudflare Turnstile. Records submitted too fast, with the honeypot filled, or as duplicates are kept and left out of the impact totals. The IP is stored as a hash. Card numbers never leave the browser. The only accepted test number is `4242 4242 4242 4242`.
+A pledge, checkout, or published card is stored only after a bot check: Cloudflare Turnstile when the server has a widget, otherwise a required person checkbox plus timing, honeypot, and rate limit. Records submitted too fast, with the honeypot filled, or as duplicates are kept and left out of the impact totals. The IP is stored as a hash. Card numbers never leave the browser. The only accepted test number is `4242 4242 4242 4242`.
 
 ## Models
 
@@ -98,7 +100,7 @@ npm run smoke
 npm run dev
 ```
 
-Open http://127.0.0.1:5173 . The dev server answers `/api/*` with a local JSON ledger (`.dev-data/`, not committed) and Cloudflare's always-pass Turnstile test widget. Production uses the Worker and D1.
+Open http://127.0.0.1:5173 . The dev server answers `/api/*` with a local JSON ledger (`.dev-data/`, not committed) and Cloudflare's always-pass Turnstile test widget. `npm start` after a build uses Postgres when `DATABASE_URL` is set, and a local PGlite database otherwise. The Worker and D1 remain the Cloudflare path.
 
 ```bash
 npm run build

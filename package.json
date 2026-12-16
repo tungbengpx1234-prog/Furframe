@@ -6,7 +6,8 @@
   "description": "FurFrame Photo Coach: in-browser pet listing scores for shelter volunteers.",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node scripts/bundle-server.mjs && node scripts/migrate.mjs",
+    "start": "node build/server.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "smoke": "node scripts/smoke.mjs",
@@ -16,10 +17,14 @@
   "dependencies": {
     "@fontsource/fraunces": "^5.2.5",
     "@fontsource/source-sans-3": "^5.2.5",
-    "onnxruntime-web": "1.20.1"
+    "@electric-sql/pglite": "^0.3.14",
+    "onnxruntime-web": "1.20.1",
+    "pg": "^8.16.3"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20251216.0",
+    "@types/pg": "^8.15.6",
+    "esbuild": "^0.25.12",
     "sharp": "^0.34.5",
     "typescript": "^5.9.3",
     "vite": "^6.4.1",

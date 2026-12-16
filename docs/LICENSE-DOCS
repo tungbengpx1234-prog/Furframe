@@ -1,0 +1,13 @@
+Documentation in this repository, including README.md, WRITEUP.md, and docs/,
+is licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+
+https://creativecommons.org/licenses/by/4.0/
+
+You may share and adapt the documentation for any purpose, including commercially,
+if you give appropriate credit, link to the license, and indicate if changes were made.
+
+Code is MIT. See the root LICENSE file. Demo photographs keep the licenses named
+in README.md and on the How it works page. Model backbones: timm EfficientNet-B0
+and DINOv2-S are Apache-2.0. The trained heads and exported weights in
+public/models are part of this project and may be used with the app under the MIT license.
+They contain no competition images.

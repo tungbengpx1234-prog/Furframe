@@ -1,0 +1,12 @@
+node_modules
+dist
+public/ort
+.wrangler
+.dev-data
+.pglite
+*.log
+.DS_Store
+.dev.vars
+.env
+.env.*
+!.env.example

@@ -1,0 +1,262 @@
+import { RESCUES } from "../shared/codes";
+import { h, money } from "./dom";
+
+type Config = { turnstileSiteKey: string; testWidget: boolean; simulated: boolean };
+type SubmitResult = {
+  ok?: boolean;
+  id?: string;
+  path?: string | null;
+  held?: boolean;
+  reasons?: string[];
+  rescueName?: string;
+  error?: string;
+};
+
+let configPromise: Promise<Config> | null = null;
+let scriptPromise: Promise<void> | null = null;
+const widgets: string[] = [];
+
+export function clearMoneyWidgets() {
+  const turnstile = window.turnstile;
+  if (!turnstile) return;
+  for (const id of widgets) {
+    try {
+      turnstile.remove(id);
+    } catch {
+      /* the node is already gone */
+    }
+  }
+  widgets.length = 0;
+}
+
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (
+        el: HTMLElement,
+        opts: {
+          sitekey: string;
+          callback: (token: string) => void;
+          "error-callback"?: () => void;
+          appearance?: "always" | "execute" | "interaction-only";
+        },
+      ) => string;
+      remove: (id: string) => void;
+    };
+  }
+}
+
+function loadConfig(): Promise<Config> {
+  configPromise ??= fetch("/api/config").then((res) => {
+    if (!res.ok) throw new Error("Could not load the form config.");
+    return res.json() as Promise<Config>;
+  });
+  return configPromise;
+}
+
+function loadScript(): Promise<void> {
+  scriptPromise ??= new Promise((resolve, reject) => {
+    if (window.turnstile) {
+      resolve();
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error("Cloudflare Turnstile did not load."));
+    document.head.append(script);
+  });
+  return scriptPromise;
+}
+
+export async function mountMoneyForm(
+  host: HTMLElement,
+  options: {
+    kind: "pledge" | "donation" | "card";
+    petName: () => string;
+    story?: () => string;
+    appeal?: () => number | null;
+    p30?: () => number | null;
+    waitBand?: () => string;
+    photoJpeg?: () => Promise<string | null>;
+  },
+): Promise<void> {
+  host.replaceChildren(h("p", { class: "hint" }, "Loading the bot check…"));
+  let config: Config;
+  try {
+    config = await loadConfig();
+    await loadScript();
+  } catch (error) {
+    host.replaceChildren(h("p", { class: "warning", role: "alert" }, error instanceof Error ? error.message : "The form could not start."));
+    return;
+  }
+  if (!config.turnstileSiteKey || !window.turnstile) {
+    host.replaceChildren(
+      h(
+        "p",
+        { class: "warning", role: "alert" },
+        "The bot check is not configured on this server yet, so this form cannot save.",
+      ),
+    );
+    return;
+  }
+
+  const tokenBox = { turnstile: "", form: "", widget: "" };
+  const status = h("p", { class: "form-status", role: "status", "aria-live": "polite" });
+  const rescue = h("select", { id: `rescue-${options.kind}` }) as HTMLSelectElement;
+  for (const item of RESCUES) {
+    const option = document.createElement("option");
+    option.value = item.id;
+    option.textContent = item.name;
+    rescue.append(option);
+  }
+  const name = h("input", { id: `who-${options.kind}`, type: "text", maxlength: "40", autocomplete: "name" }) as HTMLInputElement;
+  name.placeholder = "Optional";
+  const honeypot = h("input", { type: "text", tabindex: "-1", autocomplete: "off" }) as HTMLInputElement;
+  const honeypotWrap = h("label", { class: "hp" }, "Website", honeypot);
+  const widget = h("div", { class: "turnstile" });
+  const button = h("button", { type: "submit", class: "button" }, labelFor(options.kind)) as HTMLButtonElement;
+
+  let amount: HTMLInputElement | null = null;
+  const amountRow = h("div", { class: "choice-row" });
+  if (options.kind === "pledge") {
+    for (const cents of [100, 300, 500]) {
+      const input = h("input", { type: "radio", name: `amt-${options.kind}`, value: String(cents) }) as HTMLInputElement;
+      if (cents === 300) input.checked = true;
+      amountRow.append(h("label", { class: "choice" }, input, money(cents)));
+    }
+  } else if (options.kind === "donation") {
+    amount = h("input", {
+      type: "number",
+      min: "1",
+      max: "100",
+      step: "1",
+      value: "3",
+      inputmode: "decimal",
+    }) as HTMLInputElement;
+  }
+
+  const cardFields =
+    options.kind === "donation"
+      ? h(
+          "fieldset",
+          { class: "fake-card" },
+          h("legend", {}, "Test card, simulated"),
+          h("p", { class: "hint" }, "Use 4242 4242 4242 4242, any future date, any CVC. The number stays in this browser. Do not type a real card."),
+          h("label", { class: "field" }, "Card number", h("input", { class: "card-number", inputmode: "numeric", autocomplete: "off", placeholder: "4242 4242 4242 4242" })),
+          h(
+            "div",
+            { class: "split" },
+            h("label", { class: "field" }, "Expiry", h("input", { autocomplete: "off", placeholder: "12 / 30" })),
+            h("label", { class: "field" }, "CVC", h("input", { autocomplete: "off", placeholder: "123" })),
+          ),
+        )
+      : null;
+
+  const form = h(
+    "form",
+    { class: "stack-form" },
+    h("p", { class: "sim-pill" }, "Simulated. No money moves."),
+    options.kind === "pledge" ? h("fieldset", {}, h("legend", {}, "Monthly amount"), amountRow) : null,
+    options.kind === "donation" ? h("label", { class: "field" }, "Amount in US dollars", amount, h("span", { class: "hint" }, "Suggested $2 to $3. Pay what you want, from $1 to $100.")) : null,
+    h("label", { class: "field" }, "Demo rescue", rescue, h("span", { class: "hint" }, "These names are fictional. They are not real shelters.")),
+    options.kind === "card" ? null : h("label", { class: "field" }, "Your name on the receipt", name),
+    cardFields,
+    honeypotWrap,
+    widget,
+    config.testWidget ? h("p", { class: "hint" }, "This browser is using Cloudflare's always-pass test widget.") : h("p", { class: "hint" }, "Cloudflare Turnstile checks this submit. Very fast submits are saved but held out of the public totals."),
+    button,
+    status,
+  );
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    status.textContent = "";
+    if (!tokenBox.turnstile || !tokenBox.form) {
+      status.textContent = "Wait for the bot check to finish.";
+      return;
+    }
+    if (options.kind === "donation") {
+      const cardNumber = (form.querySelector(".card-number") as HTMLInputElement | null)?.value.replace(/\s+/g, "") ?? "";
+      if (cardNumber !== "4242424242424242") {
+        status.textContent = "This demo only accepts the test number 4242 4242 4242 4242. Do not enter a real card.";
+        return;
+      }
+    }
+    button.disabled = true;
+    try {
+      const payload: Record<string, unknown> = {
+        rescueId: rescue.value,
+        petName: options.petName(),
+        displayName: name.value,
+        turnstileToken: tokenBox.turnstile,
+        formToken: tokenBox.form,
+        honeypot: honeypot.value,
+      };
+      let path = "/api/pledge";
+      if (options.kind === "pledge") {
+        const picked = form.querySelector<HTMLInputElement>("input[type=radio]:checked");
+        payload.amountCents = Number(picked?.value ?? 300);
+      } else if (options.kind === "donation") {
+        path = "/api/checkout";
+        payload.amountCents = Math.round(Number(amount?.value ?? 3) * 100);
+      } else {
+        path = "/api/cards";
+        payload.story = options.story?.() ?? "";
+        payload.appeal = options.appeal?.() ?? null;
+        payload.p30 = options.p30?.() ?? null;
+        payload.waitBand = options.waitBand?.() ?? "";
+        payload.photoJpeg = await options.photoJpeg?.();
+      }
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = (await response.json()) as SubmitResult;
+      if (!response.ok || !body.ok) {
+        status.textContent = body.error || "Could not save.";
+        return;
+      }
+      const held = body.held ? " It was held out of the public totals for review." : " It counts on the impact page.";
+      if (options.kind === "card" && body.path) {
+        status.textContent = `Share link saved.${held}`;
+        const link = h("a", { href: body.path }, body.path);
+        status.append(" ", link);
+      } else {
+        status.textContent = `Simulated receipt for ${body.rescueName || "the demo rescue"}. Nothing was charged.${held}`;
+      }
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : "Could not save.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  host.replaceChildren(form);
+  try {
+    const issued = await fetch("/api/form-token").then((res) => res.json() as Promise<{ id?: string; error?: string }>);
+    if (!issued.id) throw new Error(issued.error || "Could not start the form.");
+    tokenBox.form = issued.id;
+    widgets.push(
+      window.turnstile.render(widget, {
+      sitekey: config.turnstileSiteKey,
+      callback: (token) => {
+        tokenBox.turnstile = token;
+      },
+      "error-callback": () => {
+        status.textContent = "The bot check failed to run.";
+      },
+    }),
+    );
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "The bot check did not start.";
+  }
+}
+
+function labelFor(kind: "pledge" | "donation" | "card"): string {
+  if (kind === "pledge") return "Record simulated pledge";
+  if (kind === "donation") return "Record simulated donation";
+  return "Publish share link";
+}

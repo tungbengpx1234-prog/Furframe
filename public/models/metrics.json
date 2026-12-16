@@ -1,0 +1,542 @@
+{
+ "generated": "2026-12-17 (ICT)",
+ "environment": "local CPU box (Kaggle kernels blocked: account too new); data streamed from the official competition zip, never stored or published",
+ "photo_appeal": {
+  "data": "petfinder-pawpularity-score/train (n=9912)",
+  "cv": "5-fold GroupKFold, groups = near-duplicate clusters (DINOv2 cosine>0.95, 34 pairs)",
+  "metric": "RMSE (Pawpularity 1-100), Spearman",
+  "baseline_mean": {
+   "rmse": 20.5916,
+   "spearman": null
+  },
+  "baseline_12_flags_ridge": {
+   "rmse": 20.5909,
+   "spearman": 0.0201
+  },
+  "baseline_image_stats_ridge": {
+   "rmse": 20.5709,
+   "spearman": 0.0403
+  },
+  "frozen_embedding_ridge": {
+   "mnv4s": {
+    "rmse": 18.8406,
+    "spearman": 0.3512,
+    "fold_rmse": [
+     19.080995575673136,
+     19.102197120930096,
+     18.699080541042882,
+     18.535807421387425,
+     18.777982734475962
+    ],
+    "alpha": 10000
+   },
+   "mnv4m": {
+    "rmse": 18.4819,
+    "spearman": 0.385,
+    "fold_rmse": [
+     18.66063510267763,
+     18.750960378841707,
+     18.299800867858607,
+     18.149301324711477,
+     18.541677381956685
+    ],
+    "alpha": 10000
+   },
+   "effb0": {
+    "rmse": 18.5785,
+    "spearman": 0.3755,
+    "fold_rmse": [
+     18.72665291749958,
+     18.803076109548392,
+     18.54378384374972,
+     18.410106752026703,
+     18.405079726831968
+    ],
+    "alpha": 10000
+   },
+   "dino_s": {
+    "rmse": 17.9245,
+    "spearman": 0.4565,
+    "fold_rmse": [
+     17.98245680273062,
+     18.277129309391317,
+     17.64096343613234,
+     17.810899528100197,
+     17.90443183435322
+    ],
+    "alpha": 3000
+   }
+  },
+  "frozen_embedding_svr": {
+   "mnv4m": {
+    "rmse": 19.2786,
+    "spearman": 0.3886
+   },
+   "effb0": {
+    "rmse": 19.383,
+    "spearman": 0.3767
+   },
+   "dino_s": {
+    "rmse": 18.5686,
+    "spearman": 0.4675
+   }
+  },
+  "shipped": {
+   "lite": "effb0 + ridge",
+   "pro": "dino_s + ridge"
+  },
+  "reference_sota": "2021 1st place CV ~16.8 with large ensembles"
+ },
+ "composition_flags": {
+  "cv": "same folds; logistic regression (C=0.01) per flag on frozen embeddings",
+  "metric": "ROC-AUC per flag (baseline 0.5 / majority class)",
+  "auc": {
+   "mnv4s": {
+    "Subject Focus": 0.89,
+    "Eyes": 0.761,
+    "Face": 0.834,
+    "Near": 0.928,
+    "Action": 0.643,
+    "Accessory": 0.77,
+    "Group": 0.878,
+    "Collage": 0.978,
+    "Human": 0.937,
+    "Occlusion": 0.921,
+    "Info": 0.933,
+    "Blur": 0.719
+   },
+   "mnv4m": {
+    "Subject Focus": 0.884,
+    "Eyes": 0.749,
+    "Face": 0.836,
+    "Near": 0.917,
+    "Action": 0.656,
+    "Accessory": 0.83,
+    "Group": 0.878,
+    "Collage": 0.974,
+    "Human": 0.946,
+    "Occlusion": 0.918,
+    "Info": 0.955,
+    "Blur": 0.712
+   },
+   "effb0": {
+    "Subject Focus": 0.891,
+    "Eyes": 0.785,
+    "Face": 0.856,
+    "Near": 0.924,
+    "Action": 0.64,
+    "Accessory": 0.829,
+    "Group": 0.892,
+    "Collage": 0.97,
+    "Human": 0.952,
+    "Occlusion": 0.924,
+    "Info": 0.937,
+    "Blur": 0.769
+   },
+   "dino_s": {
+    "Subject Focus": 0.924,
+    "Eyes": 0.865,
+    "Face": 0.93,
+    "Near": 0.957,
+    "Action": 0.794,
+    "Accessory": 0.853,
+    "Group": 0.97,
+    "Collage": 0.993,
+    "Human": 0.978,
+    "Occlusion": 0.946,
+    "Info": 0.931,
+    "Blur": 0.831
+   }
+  },
+  "mean_auc": {
+   "mnv4s": 0.849,
+   "mnv4m": 0.854,
+   "effb0": 0.864,
+   "dino_s": 0.914
+  },
+  "prevalence": {
+   "Subject Focus": 0.028,
+   "Eyes": 0.773,
+   "Face": 0.904,
+   "Near": 0.862,
+   "Action": 0.01,
+   "Accessory": 0.068,
+   "Group": 0.129,
+   "Collage": 0.05,
+   "Human": 0.166,
+   "Occlusion": 0.172,
+   "Info": 0.061,
+   "Blur": 0.07
+  }
+ },
+ "flag_effect_on_pawpularity_ols": {
+  "note": "Association only, not causal. Flags jointly explain almost nothing (flags-only ridge RMSE equals mean baseline). Do not present flag tips as proven score gains.",
+  "effects": {
+   "Subject Focus": {
+    "coef_points": -1.13,
+    "ci95": [
+     -3.62,
+     1.37
+    ],
+    "prevalence": 0.028
+   },
+   "Eyes": {
+    "coef_points": -2.48,
+    "ci95": [
+     -3.95,
+     -1.01
+    ],
+    "prevalence": 0.773
+   },
+   "Face": {
+    "coef_points": 2.45,
+    "ci95": [
+     0.65,
+     4.25
+    ],
+    "prevalence": 0.904
+   },
+   "Near": {
+    "coef_points": 0.47,
+    "ci95": [
+     -0.82,
+     1.76
+    ],
+    "prevalence": 0.862
+   },
+   "Action": {
+    "coef_points": -0.31,
+    "ci95": [
+     -4.39,
+     3.77
+    ],
+    "prevalence": 0.01
+   },
+   "Accessory": {
+    "coef_points": 1.21,
+    "ci95": [
+     -0.42,
+     2.84
+    ],
+    "prevalence": 0.068
+   },
+   "Group": {
+    "coef_points": 1.22,
+    "ci95": [
+     -0.07,
+     2.51
+    ],
+    "prevalence": 0.129
+   },
+   "Collage": {
+    "coef_points": 0.4,
+    "ci95": [
+     -1.8,
+     2.6
+    ],
+    "prevalence": 0.05
+   },
+   "Human": {
+    "coef_points": 0.36,
+    "ci95": [
+     -1.07,
+     1.79
+    ],
+    "prevalence": 0.166
+   },
+   "Occlusion": {
+    "coef_points": -0.07,
+    "ci95": [
+     -1.47,
+     1.34
+    ],
+    "prevalence": 0.172
+   },
+   "Info": {
+    "coef_points": -0.72,
+    "ci95": [
+     -2.66,
+     1.23
+    ],
+    "prevalence": 0.061
+   },
+   "Blur": {
+    "coef_points": -3.75,
+    "ci95": [
+     -5.7,
+     -1.81
+    ],
+    "prevalence": 0.07
+   }
+  }
+ },
+ "adoption_speed": {
+  "data": "petfinder-adoption-prediction/train (n=14993, 5595 rescuers)",
+  "cv": "5-fold StratifiedGroupKFold by RescuerID; text model nested inside folds",
+  "class_counts": [
+   410,
+   3090,
+   4037,
+   3259,
+   4197
+  ],
+  "baseline_prior": {
+   "qwk_argmax": 0.0,
+   "qwk_thresholds_nested": 0.0,
+   "macro_f1_argmax": 0.0875,
+   "logloss": 1.4654,
+   "auc_le30d": 0.5008,
+   "brier_le30d": 0.25,
+   "ece_le30d": 0.0
+  },
+  "baseline_logistic_tabular": {
+   "qwk_argmax": 0.2162,
+   "qwk_thresholds_nested": 0.2585,
+   "macro_f1_argmax": 0.2555,
+   "logloss": 1.4161,
+   "auc_le30d": 0.6359,
+   "brier_le30d": 0.236,
+   "ece_le30d": 0.0136
+  },
+  "lgbm_tabular_only": {
+   "qwk_argmax": 0.3151,
+   "qwk_thresholds_nested": 0.3621,
+   "macro_f1_argmax": 0.286,
+   "logloss": 1.4052,
+   "auc_le30d": 0.6851,
+   "brier_le30d": 0.2251,
+   "ece_le30d": 0.0372
+  },
+  "lgbm_full_shipped": {
+   "qwk_argmax": 0.3481,
+   "qwk_thresholds_nested": 0.3923,
+   "macro_f1_argmax": 0.2926,
+   "logloss": 1.389,
+   "auc_le30d": 0.7035,
+   "brier_le30d": 0.219,
+   "ece_le30d": 0.0232,
+   "fold_qwk_argmax": [
+    0.33969703556979314,
+    0.3485264319038833,
+    0.37419273456235747,
+    0.359208537060165,
+    0.31975840947922496
+   ],
+   "brier_le30d_isotonic_nested": 0.2187,
+   "ece_le30d_isotonic_nested": 0.0029,
+   "reliability_le30d": [
+    {
+     "bin": "0.0-0.1",
+     "n": 301,
+     "mean_pred": 0.07619994085382022,
+     "obs_rate": 0.12292358803986711
+    },
+    {
+     "bin": "0.1-0.2",
+     "n": 1160,
+     "mean_pred": 0.15469733360196897,
+     "obs_rate": 0.1879310344827586
+    },
+    {
+     "bin": "0.2-0.3",
+     "n": 1597,
+     "mean_pred": 0.25149612046405306,
+     "obs_rate": 0.2867877269881027
+    },
+    {
+     "bin": "0.3-0.4",
+     "n": 1811,
+     "mean_pred": 0.3519217247319988,
+     "obs_rate": 0.3826615129762562
+    },
+    {
+     "bin": "0.4-0.5",
+     "n": 2176,
+     "mean_pred": 0.45024206572934655,
+     "obs_rate": 0.4650735294117647
+    },
+    {
+     "bin": "0.5-0.6",
+     "n": 2481,
+     "mean_pred": 0.5508991506837405,
+     "obs_rate": 0.5497783151954857
+    },
+    {
+     "bin": "0.6-0.7",
+     "n": 2619,
+     "mean_pred": 0.6504071694118917,
+     "obs_rate": 0.6449026345933563
+    },
+    {
+     "bin": "0.7-0.8",
+     "n": 2033,
+     "mean_pred": 0.7458082934928294,
+     "obs_rate": 0.7009345794392523
+    },
+    {
+     "bin": "0.8-0.9",
+     "n": 800,
+     "mean_pred": 0.834557561620342,
+     "obs_rate": 0.7825
+    },
+    {
+     "bin": "0.9-1.0",
+     "n": 15,
+     "mean_pred": 0.9112378201974447,
+     "obs_rate": 1.0
+    }
+   ],
+   "qwk_argmax_by_type": {
+    "dog": 0.37762092645779266,
+    "cat": 0.3035828566944513
+   },
+   "auc_le30d_by_type": {
+    "dog": 0.7153640745245102,
+    "cat": 0.6801319395965
+   },
+   "feature_gain_top15": {
+    "img_appeal": 26098.6,
+    "Age": 22225.5,
+    "text_score": 19732.5,
+    "img_Near": 15780.2,
+    "img_Blur": 15362.2,
+    "img_pet_prob": 15170.4,
+    "img_Collage": 15150.6,
+    "img_Group": 15075.6,
+    "desc_chars": 14970.4,
+    "img_Accessory": 14745.7,
+    "img_Subject_Focus": 14540.6,
+    "img_Occlusion": 14453.1,
+    "img_Info": 14415.0,
+    "img_Eyes": 14205.4,
+    "img_Action": 14080.7
+   }
+  },
+  "notes": "qwk_thresholds_nested: rounding thresholds on expected class fitted on other folds only. Features are restricted to what a rescuer can type in the app plus the lite photo model outputs on photo 1 (no RescuerID counts, no Google Vision/NLP JSON), so scores are below 2019 leaderboard numbers (~0.45 QWK)."
+ },
+ "parity": {
+  "python_onnxruntime_int8_vs_torch_fp32_50_images": {
+   "lite": {
+    "fp32": {
+     "appeal_max_abs_diff": 2.288818359375e-05,
+     "appeal_mean_abs_diff": 8.659362720209174e-06,
+     "flags_max_abs_diff": 2.0265579223632812e-06,
+     "appeal_corr": 0.9999999999996032,
+     "pet_prob_max_abs_diff": 1.1920928955078125e-06,
+     "size_mb": 21.2
+    },
+    "int8": {
+     "appeal_max_abs_diff": 1.2745857238769531,
+     "appeal_mean_abs_diff": 0.36778751015663147,
+     "flags_max_abs_diff": 0.09432509541511536,
+     "appeal_corr": 0.9992859371203326,
+     "pet_prob_max_abs_diff": 0.04707971215248108,
+     "size_mb": 5.63
+    },
+    "torch_vs_cv_pipeline_appeal_max_abs_diff": 0.002102540198990255,
+    "pet_prob_torch_on_50_train_photos": {
+     "min": 0.021823130548000336,
+     "median": 0.752406120300293
+    }
+   },
+   "pro": {
+    "fp32": {
+     "appeal_max_abs_diff": 4.57763671875e-05,
+     "appeal_mean_abs_diff": 1.9340515791554935e-05,
+     "flags_max_abs_diff": 4.231929779052734e-06,
+     "appeal_corr": 0.9999999999977709,
+     "size_mb": 86.67
+    },
+    "int8": {
+     "appeal_max_abs_diff": 0.7812652587890625,
+     "appeal_mean_abs_diff": 0.26315364241600037,
+     "flags_max_abs_diff": 0.059522390365600586,
+     "appeal_corr": 0.9996780454179655,
+     "size_mb": 22.5
+    },
+    "torch_vs_cv_pipeline_appeal_max_abs_diff": 0.003233501903238789
+   }
+  },
+  "onnxruntime_web_1.20.1_wasm_node": {
+   "lite": {
+    "vs": "fp32 reference (torch==fp32 onnx within 5e-5)",
+    "appeal_max_abs_diff": 1.2745704650878906,
+    "appeal_mean_abs_diff": 0.3677880477905273,
+    "flags_max_abs_diff": 0.0943240225315094,
+    "pet_prob_max_abs_diff": 0.04707968235015869,
+    "ms_per_image_wasm_1thread_node": 71.32
+   },
+   "pro": {
+    "vs": "fp32 reference (torch==fp32 onnx within 5e-5)",
+    "appeal_max_abs_diff": 0.5051002502441406,
+    "appeal_mean_abs_diff": 0.20357200622558594,
+    "flags_max_abs_diff": 0.05548727512359619,
+    "ms_per_image_wasm_1thread_node": 508.54
+   },
+   "adoption": {
+    "lgbm_prob_max_abs_diff_vs_python_lightgbm": 4.323420391971755e-07,
+    "n": 50,
+    "text_score_max_abs_diff_js_vs_sklearn": 9.858273486429425e-07,
+    "n_text": 50
+   }
+  },
+  "adoption_python_ort": {
+   "n": 50,
+   "n_with_missing_image": 5,
+   "prob_max_abs_diff": 4.323420391971755e-07,
+   "argmax_agree": 1.0,
+   "size_mb": 5.79,
+   "outputs": [
+    "label",
+    "probabilities"
+   ]
+  }
+ },
+ "fresh_inputs_wikimedia": {
+  "results": {
+   "Cat03.jpg": {
+    "lite_appeal": 34.2,
+    "pro_appeal": 38.6,
+    "p_dog": 0.006,
+    "p_cat": 0.93,
+    "top_flags_pro": {
+     "Near": 1.0,
+     "Face": 0.99,
+     "Eyes": 0.93,
+     "Subject Focus": 0.39
+    }
+   },
+   "Tour_Eiffel_Wikimedia_Commons.jpg": {
+    "lite_appeal": 49.1,
+    "pro_appeal": 53.0,
+    "p_dog": 0.027,
+    "p_cat": 0.001,
+    "top_flags_pro": {
+     "Near": 0.99,
+     "Eyes": 0.78,
+     "Face": 0.47,
+     "Accessory": 0.21
+    }
+   },
+   "YellowLabradorLooking_new.jpg": {
+    "lite_appeal": 45.4,
+    "pro_appeal": 44.6,
+    "p_dog": 0.827,
+    "p_cat": 0.001,
+    "top_flags_pro": {
+     "Near": 1.0,
+     "Face": 0.9,
+     "Eyes": 0.68,
+     "Subject Focus": 0.41
+    }
+   }
+  },
+  "finding": "Appeal score is NOT meaningful for non-pet images (Eiffel Tower scored ~50). Gate on p_dog+p_cat from the lite model before showing scores."
+ },
+ "model_sizes_mb": {
+  "furframe_lite_effb0_int8.onnx": 5.63,
+  "furframe_pro_dino_s_int8.onnx": 22.5,
+  "furframe_adoption_lgbm.onnx": 5.79,
+  "adoption_text_model.json": 0.1
+ }
+}

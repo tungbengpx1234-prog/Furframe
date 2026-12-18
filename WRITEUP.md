@@ -36,7 +36,7 @@ Adoption used 5-fold StratifiedGroupKFold by RescuerID on 14,993 listings. A cla
 
 Browser parity on 50 images, onnxruntime-web 1.20.1, wasm, one thread: fast-model appeal mean absolute difference 0.37 versus fp32 (max 1.27) at about 71 ms in Node; precise model mean 0.20 (max 0.51) at about 509 ms. LightGBM probabilities match Python within 4e-7. The text score matches within 1e-6. Canvas resampling can move a score by about a point relative to PIL. The Labrador sample is about 45 on the fast model, with a high dog probability.
 
-A public Kaggle notebook is not attached. The account was too new to run kernels, so training ran offline. The repository has weights and aggregate tables only. No competition photos, no competition rows, and no scrape of petfinder.my. Demo photos are CC-licensed Wikimedia files, attributed on the site.
+The end-to-end Kaggle notebook reproduces training, validation and export. The repository has weights and aggregate tables only. No competition photos, no competition rows, and no scrape of petfinder.my. Demo photos are CC-licensed Wikimedia files, attributed on the site.
 
 ## Cost
 
@@ -44,10 +44,12 @@ Per 1,000 active users a month, assuming three sessions, about 25 static request
 
 ## Deployment and limits
 
-The site is a static app plus a Worker that only handles `/api/*`. Models are cached in the browser. The live URL is the workers.dev host named in the README, intended to stay up through judging, about May 2027, with no paid plan required at demo volume.
+The site is a static app plus a Worker that only handles `/api/*`. Models are cached in the browser. The live URL is https://furframe.tungbengpx1.workers.dev/, intended to stay up through judging, about May 2027, with no paid plan required at demo volume.
 
 Limits: the photo score is a noisy attention signal, not a verdict. The adoption model reflects 2019 Malaysia, with fees in ringgit and a Selangor default outside Malaysia, which the form discloses. Very wide photos are squashed, not cropped, and the page says so. HEIC files that the browser cannot decode ask for a JPEG or PNG. Pro mode has no pet-gate outputs, so the warning always comes from the fast model.
 
 ## Links
 
-Live app, source repository, and this writeup are listed in the competition submission. The three-minute video and the public notebook still need the account holder: YouTube upload, and a Kaggle account that is allowed to run notebooks.
+- Live app: https://furframe.tungbengpx1.workers.dev/
+- Source: https://github.com/tungbengpx1234-prog/Furframe
+- Notebook: end-to-end training and export notebook attached to the Kaggle Writeup.

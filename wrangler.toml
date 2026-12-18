@@ -17,4 +17,4 @@ database_id = "43daff4e-2bc8-4e9f-a9e1-2674b9c9c071"
 # Public Turnstile site key. The secret is a Worker secret, not this file.
 # Filled in after the widget is created. Empty means writes are refused.
 [vars]
-TURNSTILE_SITE_KEY = ""
+TURNSTILE_SITE_KEY = "0x4AAAAAAG1S-8FLzFZd9Gwj"

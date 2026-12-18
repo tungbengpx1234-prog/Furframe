@@ -4,8 +4,8 @@
 
 All numbers come from cross-validation on the competition starter data. No dataset images or rows are in this folder. It holds only trained weights, aggregate stats (percentiles, breed frequencies, isotonic table) and metrics.
 
-## Where the training ran (read first)
-Kaggle refused every kernel push from `tungluuvn` with **"Your account is too new to run notebooks. Please try again later."** This happened even with internet off and CPU only. So the whole pipeline ran on the box's CPU. The official competition zip was read by HTTP range requests (remotezip on the Kaggle API's signed download URL), one image at a time in memory. Nothing from the dataset was written to disk except two private CSVs (`work/pawp_train.csv`, `work/adopt_train.csv`) and the embedding arrays, all in `/workspace/petfinder/work` (not public). The scripts are in `/workspace/petfinder/kernels/local_pipeline/`. The public end-to-end notebook still needs to be ported to `/kaggle/input` paths once Kaggle lets the account run notebooks. This may need the account to age or be phone-verified.
+## Where the training ran
+The original training run (17 Dec 2026) ran on a local CPU, because Kaggle then refused kernel pushes from `tungluuvn` as "account too new". Since 18 Dec 2026 the account can push and run notebooks. The end-to-end notebook `docs/submission/furframe_training_and_export.ipynb` reads the starter data from `/kaggle/input` and reproduces the embeddings, grouped cross-validation, flag analysis, ONNX int8 export and parity checks. If the Kaggle session has no internet, it loads the public Apache-2.0 timm backbone weights and the `onnxruntime`/`onnxmltools` wheels from the attached dataset `tungluuvn/furframe-offline-deps` (no competition data).
 
 ## Files
 | File | Size | What it does |

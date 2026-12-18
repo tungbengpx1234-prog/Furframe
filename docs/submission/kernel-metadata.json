@@ -1,0 +1,14 @@
+{
+  "id": "tungluuvn/furframe-photo-coach-training-and-export",
+  "title": "FurFrame Photo Coach: training and export",
+  "code_file": "furframe_training_and_export.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_internet": true,
+  "dataset_sources": ["tungluuvn/furframe-offline-deps"],
+  "competition_sources": ["petfinder-ai-fur-good"],
+  "kernel_sources": [],
+  "model_sources": []
+}

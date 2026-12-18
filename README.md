@@ -19,9 +19,9 @@ Entrant: Tung Luu (Kaggle `tungluuvn`), solo, Vietnam. The app was built with AI
 
 ## Try it
 
-The intended Cloudflare address is `https://furframe.tungbengpx1.workers.dev`, a new Worker named `furframe` on the existing Cloudflare account. It does not replace the other Workers on that account. Deploy with `npm run deploy` after `wrangler login`, then set `TURNSTILE_SITE_KEY` in `wrangler.toml` and `TURNSTILE_SECRET` with `wrangler secret put`. The Cloudflare API is not authenticated from this environment yet, so that Worker is not deployed.
+**Live app on Cloudflare:** https://furframe.tungbengpx1.workers.dev/ (Worker `furframe`, database D1 `furframe`, Cloudflare Turnstile bot check active on ledger writes). No login is needed; judges can start at https://furframe.tungbengpx1.workers.dev/judges .
 
-`npm run build && npm start` serves the built app and the pledge API. Without that API, checkout and pledges still complete and the simulated ledger stays in the browser.
+To deploy your own copy: `npm run build`, set the public `TURNSTILE_SITE_KEY` in `wrangler.toml`, store the secret with `npx wrangler secret put TURNSTILE_SECRET`, then `npx wrangler deploy`. Never commit the secret.
 
 Choose **Try the Labrador sample** and wait for the first score. The fast model is about 5.6 MB and the adoption model about 5.8 MB, plus about 11 MB of WebAssembly, cached after the first visit. Pro mode is optional and about 22 MB.
 
@@ -75,7 +75,7 @@ Node wasm parity versus fp32, 50 images, one thread: fast model mean absolute ap
 
 The 2019 adoption leaderboard was about 0.45 QWK with rescuer-history and vision-API features this app does not have. The 2021 Pawpularity winners were about 16.8 RMSE with large ensembles. These labels are noisy.
 
-A public Kaggle notebook was not published. The account `tungluuvn` was too new to run notebooks. Training ran offline. This repository contains no competition images, rows, or scrapes of petfinder.my.
+The end-to-end Kaggle notebook (`furframe_training_and_export.ipynb`) reproduces the training, grouped cross-validation and ONNX export. This repository contains no competition images, rows, or scrapes of petfinder.my.
 
 Backbones: timm EfficientNet-B0 and DINOv2-S, both Apache-2.0. onnxruntime-web is MIT. Fonts (Fraunces, Source Sans 3) are OFL and self-hosted.
 
@@ -121,6 +121,10 @@ Public Wikimedia files only. None are from the competition set.
 | `public/samples/spaniel.jpg` | Lokal Profil. [CC BY 2.5](https://commons.wikimedia.org/wiki/File:Welsh_Springer_Spaniel.jpg). Resized. |
 | `public/samples/cat.jpg` | Alvesgaspar. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:Cat_November_2010-1a.jpg). Resized. |
 | `public/samples/eiffel.jpg` | Benh LIEU SONG. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:Tour_Eiffel_Wikimedia_Commons.jpg). Resized. |
+
+## Submission files
+
+`docs/submission/` holds the judge writeup (`writeup.md`), the end-to-end Kaggle notebook, the cover image, the demo video script, and screenshots of the live app. The notebook metadata is `kernel-metadata.json`.
 
 ## License
 

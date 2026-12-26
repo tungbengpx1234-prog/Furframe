@@ -2078,12 +2078,14 @@ export class App {
           const gifted = this.waitingPets.find((pet) => pet.id === update.waitingPetId);
           if (gifted) gifted.fundedCents = update.fundedCents;
           if (useStart && !update.held) this.fundedWaitingPetIds.add(update.waitingPetId);
+          if (!this.cardPreviewAlive(preview, gen)) return;
           this.cardOutcome = { record: update.record, withGift: !update.held };
-          if (this.cardPreviewAlive(preview, gen)) void this.paintCard(preview);
+          void this.paintCard(preview);
         },
         onSkip: (update) => {
+          if (!this.cardPreviewAlive(preview, gen)) return;
           this.cardOutcome = { record: update.record, withGift: false };
-          if (this.cardPreviewAlive(preview, gen)) void this.paintCard(preview);
+          void this.paintCard(preview);
         },
       });
       formHost.querySelector("#fundraising-form")?.setAttribute("data-waiting-pet-id", livePet.id);

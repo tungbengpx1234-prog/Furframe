@@ -605,11 +605,11 @@ export async function mountFundraisingForm(
     }
   };
 
-  const finishSkip = async (record: FrozenCardRecord) => {
+  const finishSkip = async (record: FrozenCardRecord, restoreAmountCents: number) => {
     try {
       const result = await sendFrozenCardRecord(record);
       if (!result.ok || !result.cardPath) {
-        restoreForm(record.amountCents || 300, record.contributorName);
+        restoreForm(restoreAmountCents, record.contributorName);
         return;
       }
       host.replaceChildren(
@@ -622,15 +622,16 @@ export async function mountFundraisingForm(
       );
       options.onSkip({ cardPath: result.cardPath, record, receiptText: result.receiptText });
     } catch {
-      restoreForm(record.amountCents || 300, record.contributorName);
+      restoreForm(restoreAmountCents, record.contributorName);
     }
   };
 
   skipBtn.addEventListener("click", () => {
+    const restoreAmountCents = selectedAmountCents();
     const record = freezeRecord("skip");
     if (!record) return;
     showSending(record);
-    void finishSkip(record);
+    void finishSkip(record, restoreAmountCents);
   });
 
   form.addEventListener("submit", (event) => {

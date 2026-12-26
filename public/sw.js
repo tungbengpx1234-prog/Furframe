@@ -17,12 +17,26 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/models/") || url.pathname.startsWith("/ort/") || url.pathname.startsWith("/samples/");
   if (!cacheable) return;
   event.respondWith(
-    caches.open(CACHE).then(async (cache) => {
-      const hit = await cache.match(event.request);
-      if (hit) return hit;
+    (async () => {
+      // Cache Storage can fail (for example QuotaExceededError on a phone with little free space).
+      // A cache failure must never hide a response the network already delivered.
+      let cache = null;
+      try {
+        cache = await caches.open(CACHE);
+        const hit = await cache.match(event.request);
+        if (hit) return hit;
+      } catch {
+        cache = null;
+      }
       const response = await fetch(event.request);
-      if (response.ok) await cache.put(event.request, response.clone());
+      if (cache && response.ok) {
+        try {
+          await cache.put(event.request, response.clone());
+        } catch {
+          /* storage full or unavailable: still return the fetched response */
+        }
+      }
       return response;
-    }),
+    })(),
   );
 });

@@ -14,6 +14,14 @@ function cover(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, x: number, y:
   ctx.drawImage(bitmap, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
 }
 
+/** Draw the whole photo inside the box (no cropping), centered, so heads and bodies stay visible. */
+function contain(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, x: number, y: number, w: number, h: number) {
+  const scale = Math.min(w / bitmap.width, h / bitmap.height);
+  const dw = bitmap.width * scale;
+  const dh = bitmap.height * scale;
+  ctx.drawImage(bitmap, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+}
+
 function wrap(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, maxWidth: number, lineHeight: number, maxLines: number) {
   const words = text.split(/\s+/);
   let line = "";
@@ -50,6 +58,12 @@ export type AdoptionCardText = {
   notice?: string | null;
   /** Pet-check warning for the cover photo, if any. */
   warning?: string | null;
+  /**
+   * Owner portrait card (fundraising flow). When set, the card shows only the photo, the pet's name,
+   * this one sentence, and the small simulation footer. The owner's pet is not waiting for adoption,
+   * so appeal, adoption outlook, and wait band are not drawn.
+   */
+  ownerLine?: string | null;
 };
 
 /** The lines the adoption card draws, in drawing order. Shared with the accessible text version. */
@@ -74,6 +88,12 @@ export function adoptionCardLines(input: AdoptionCardText): {
 /** Screen-reader description of everything drawn on the adoption card canvas. */
 export function adoptionCardLabel(input: AdoptionCardText): string {
   const lines = adoptionCardLines(input);
+  if (input.ownerLine) {
+    const ownerParts = [`Card for ${lines.name}.`, input.ownerLine];
+    if (input.warning) ownerParts.push(`Warning: ${input.warning}`);
+    ownerParts.push(`${lines.footer}.`);
+    return ownerParts.join(" ").replace(/\s+/g, " ");
+  }
   const parts = [
     `Adoption card for ${lines.name}.`,
     `${lines.appeal}.`,
@@ -96,13 +116,31 @@ export async function drawAdoptionCard(input: AdoptionCardText & { bitmap: Image
   ctx.beginPath();
   ctx.rect(0, 0, 1080, 760);
   ctx.clip();
-  cover(ctx, input.bitmap, 0, 0, 1080, 760);
+  if (input.ownerLine) {
+    // Owner card: fit the whole photo so the pet's head is never cut off.
+    ctx.fillStyle = "#e7dccb";
+    ctx.fillRect(0, 0, 1080, 760);
+    contain(ctx, input.bitmap, 0, 0, 1080, 760);
+  } else {
+    cover(ctx, input.bitmap, 0, 0, 1080, 760);
+  }
   ctx.restore();
   ctx.fillStyle = "#1e3a2f";
   ctx.fillRect(0, 760, 1080, 590);
   ctx.fillStyle = "#f3ecdf";
   ctx.font = "600 72px Fraunces, Georgia, serif";
   const lines = adoptionCardLines(input);
+  if (input.ownerLine) {
+    ctx.fillText(lines.name, 64, 880);
+    ctx.font = "400 40px 'Source Sans 3', sans-serif";
+    wrap(ctx, input.ownerLine, 64, 970, 950, 54, 3);
+    ctx.font = "600 22px 'Source Sans 3', sans-serif";
+    ctx.fillStyle = "#f6efe4";
+    ctx.fillText(lines.footer, 64, 1280);
+    node.setAttribute("role", "img");
+    node.setAttribute("aria-label", adoptionCardLabel(input));
+    return node;
+  }
   ctx.fillText(lines.name, 64, 860);
   ctx.font = "600 28px 'Source Sans 3', sans-serif";
   ctx.fillText(lines.appeal, 64, 930);

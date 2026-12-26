@@ -308,3 +308,25 @@ button.button-quiet:hover, a.button-quiet:hover { background: var(--forest); col
   .waiting-head { flex-direction: column; align-items: start; }
   .split { grid-template-columns: 1fr; }
 }
+
+/* Keep pet heads visible: show the whole photo inside its frame instead of a center crop. */
+.start-shot img,
+.waiting-photo,
+.rescue-item img,
+.shot img {
+  object-fit: contain;
+  object-position: center top;
+}
+.fund-other-wrap[hidden] { display: none; }
+#card-photo-switcher button {
+  gap: 8px;
+  padding: 6px 14px 6px 6px;
+}
+.switcher-thumb {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  object-position: center top;
+  border-radius: 10px;
+  background: #efe4d2;
+}

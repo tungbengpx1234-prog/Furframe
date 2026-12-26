@@ -402,6 +402,8 @@ export async function mountFundraisingForm(
     const cents = selectedAmountCents();
     const isOther = form.querySelector<HTMLInputElement>("input[name='fund-amt']:checked")?.value === "other";
     customInput.disabled = !isOther;
+    const otherWrap = form.querySelector<HTMLElement>(".fund-other-wrap");
+    if (otherWrap) otherWrap.hidden = !isOther;
     if (cents <= 0) {
       daysNote.textContent = "Enter a simulated amount from $1 to $100.";
       return;
@@ -531,7 +533,7 @@ export async function mountFundraisingForm(
       {},
       h("legend", {}, `Support ${pet.name}'s 30-day care (simulated)`),
       presetRow,
-      h("label", { class: "field fund-other-wrap" }, "Other amount (US dollars)", customInput),
+      h("label", { class: "field fund-other-wrap", hidden: "true" }, "Other amount (US dollars)", customInput),
       daysNote,
     ),
     h("label", { class: "field" }, "Your name on the receipt (optional)", nameInput),

@@ -40,14 +40,54 @@ export async function fontsReady() {
   ]).catch(() => undefined);
 }
 
-export async function drawAdoptionCard(input: {
-  bitmap: ImageBitmap;
+export type AdoptionCardText = {
   name: string;
   story: string;
   appeal: number | null;
   p30: number | null;
   wait: string;
-}): Promise<HTMLCanvasElement> {
+  /** Shown on the card when the last score no longer matches the cover photo or listing. */
+  notice?: string | null;
+  /** Pet-check warning for the cover photo, if any. */
+  warning?: string | null;
+};
+
+/** The lines the adoption card draws, in drawing order. Shared with the accessible text version. */
+export function adoptionCardLines(input: AdoptionCardText): {
+  name: string;
+  appeal: string;
+  chance: string;
+  wait: string;
+  story: string;
+  footer: string;
+} {
+  return {
+    name: input.name.slice(0, 28) || "A pet",
+    appeal: input.appeal === null ? "Not scored" : `Appeal ${input.appeal.toFixed(0)}`,
+    chance: input.p30 === null ? "Adoption outlook not scored" : `${Math.round(input.p30 * 100)}% chance within 30 days`,
+    wait: input.wait || "Score the photo to see a wait band",
+    story: input.story || "Looking for a home.",
+    footer: "FurFrame Photo Coach  ·  Simulated card  ·  No real payment",
+  };
+}
+
+/** Screen-reader description of everything drawn on the adoption card canvas. */
+export function adoptionCardLabel(input: AdoptionCardText): string {
+  const lines = adoptionCardLines(input);
+  const parts = [
+    `Adoption card for ${lines.name}.`,
+    `${lines.appeal}.`,
+    `${lines.chance}.`,
+    `${lines.wait}.`,
+    `Description: ${lines.story}`,
+  ];
+  if (input.notice) parts.push(input.notice);
+  if (input.warning) parts.push(`Warning: ${input.warning}`);
+  parts.push(`${lines.footer}.`);
+  return parts.join(" ").replace(/\s+/g, " ");
+}
+
+export async function drawAdoptionCard(input: AdoptionCardText & { bitmap: ImageBitmap }): Promise<HTMLCanvasElement> {
   await fontsReady();
   const { canvas: node, ctx } = canvas(1080, 1350);
   ctx.fillStyle = "#f3ecdf";
@@ -62,19 +102,20 @@ export async function drawAdoptionCard(input: {
   ctx.fillRect(0, 760, 1080, 590);
   ctx.fillStyle = "#f3ecdf";
   ctx.font = "600 72px Fraunces, Georgia, serif";
-  ctx.fillText(input.name.slice(0, 28) || "A pet", 64, 860);
+  const lines = adoptionCardLines(input);
+  ctx.fillText(lines.name, 64, 860);
   ctx.font = "600 28px 'Source Sans 3', sans-serif";
-  const appeal = input.appeal === null ? "Not scored" : `Appeal ${input.appeal.toFixed(0)}`;
-  const chance = input.p30 === null ? "Adoption outlook not scored" : `${Math.round(input.p30 * 100)}% chance within 30 days`;
-  ctx.fillText(appeal, 64, 930);
-  ctx.fillText(chance, 64, 976);
+  ctx.fillText(lines.appeal, 64, 930);
+  ctx.fillText(lines.chance, 64, 976);
   ctx.font = "400 26px 'Source Sans 3', sans-serif";
-  ctx.fillText(input.wait || "Score the photo to see a wait band", 64, 1024);
+  ctx.fillText(lines.wait, 64, 1024);
   ctx.font = "400 30px 'Source Sans 3', sans-serif";
-  wrap(ctx, input.story || "Looking for a home.", 64, 1090, 940, 40, 3);
+  wrap(ctx, lines.story, 64, 1090, 940, 40, 3);
   ctx.font = "600 22px 'Source Sans 3', sans-serif";
   ctx.fillStyle = "#f6efe4";
-  ctx.fillText("FurFrame Photo Coach  ·  Simulated card  ·  No real payment", 64, 1280);
+  ctx.fillText(lines.footer, 64, 1280);
+  node.setAttribute("role", "img");
+  node.setAttribute("aria-label", adoptionCardLabel(input));
   return node;
 }
 

@@ -1,4 +1,5 @@
 import * as ort from "onnxruntime-web";
+import { cachedRetryable } from "./cached";
 import { textScore, type TextModel } from "../../shared/text";
 import {
   appealPercentile,
@@ -55,13 +56,19 @@ function loadJson<T>(url: string): Promise<T> {
 }
 
 export function loadPrep(): Promise<Prep> {
-  prepPromise ??= loadJson<Prep>(`${import.meta.env.BASE_URL}models/preprocessing.json`);
-  return prepPromise;
+  return cachedRetryable(
+    () => prepPromise,
+    (value) => (prepPromise = value),
+    () => loadJson<Prep>(`${import.meta.env.BASE_URL}models/preprocessing.json`),
+  );
 }
 
 export function loadTextModel(): Promise<TextModel> {
-  textPromise ??= loadJson<TextModel>(`${import.meta.env.BASE_URL}models/adoption_text_model.json`);
-  return textPromise;
+  return cachedRetryable(
+    () => textPromise,
+    (value) => (textPromise = value),
+    () => loadJson<TextModel>(`${import.meta.env.BASE_URL}models/adoption_text_model.json`),
+  );
 }
 
 function session(file: string): Promise<ort.InferenceSession> {
@@ -72,18 +79,27 @@ function session(file: string): Promise<ort.InferenceSession> {
 }
 
 export function loadLite(): Promise<ort.InferenceSession> {
-  liteSession ??= session("furframe_lite_effb0_int8.onnx");
-  return liteSession;
+  return cachedRetryable(
+    () => liteSession,
+    (value) => (liteSession = value),
+    () => session("furframe_lite_effb0_int8.onnx"),
+  );
 }
 
 export function loadPro(): Promise<ort.InferenceSession> {
-  proSession ??= session("furframe_pro_dino_s_int8.onnx");
-  return proSession;
+  return cachedRetryable(
+    () => proSession,
+    (value) => (proSession = value),
+    () => session("furframe_pro_dino_s_int8.onnx"),
+  );
 }
 
 export function loadAdoption(): Promise<ort.InferenceSession> {
-  adoptSession ??= session("furframe_adoption_lgbm.onnx");
-  return adoptSession;
+  return cachedRetryable(
+    () => adoptSession,
+    (value) => (adoptSession = value),
+    () => session("furframe_adoption_lgbm.onnx"),
+  );
 }
 
 async function runImage(which: "lite" | "pro", tensor: Float32Array): Promise<PhotoRead> {

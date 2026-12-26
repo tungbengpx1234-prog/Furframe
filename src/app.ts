@@ -22,8 +22,15 @@ import {
 } from "./ml/engine";
 import { loadImpact as loadImpactData, localCard } from "./browser-ledger";
 import { clearMoneyWidgets, mountMoneyForm } from "./money";
-import { drawAdoptionCard, drawEnhanced, drawPoster } from "./render";
+import { adoptionCardLabel, adoptionCardLines, drawAdoptionCard, drawEnhanced, drawPoster, type AdoptionCardText } from "./render";
 import { CREDITS, SAMPLES, type Sample } from "./samples";
+
+type Decoded = Awaited<ReturnType<typeof decodeImage>>;
+
+const STALE_MESSAGE =
+  "The cover photo, the photos, or the listing changed after the last score. The earlier score is no longer attached to this cover. Score again on this device to see the new result.";
+
+const STALE_CARD_STORY = "Not scored yet. Score this cover again in the coach to put its own result on the card.";
 
 type Photo = {
   id: string;
@@ -101,6 +108,14 @@ export class App {
   previous: Result | null = null;
   busy = false;
   status = "Add a photo, or try a sample. Scoring runs on this device.";
+  /** Photos, cover, listing, and mode exactly as they were when `result` was computed. */
+  private scoredKey: string | null = null;
+  /** Listing exactly as it was when `result` was computed, to tell listing edits apart from photo changes. */
+  private scoredListing: string | null = null;
+  /** Photo ids and cover when `result` was computed. */
+  private scoredPhotos: string | null = null;
+  /** Error from loading a sample, shown on whichever page is open. */
+  sampleError = "";
 
   constructor(private root: HTMLElement) {
     try {
@@ -158,6 +173,11 @@ export class App {
       { class: "frame" },
       h("a", { class: "skip", href: "#main" }, "Skip to content"),
       h("div", { class: "demo-bar" }, "Simulated demo. Sponsorship and the Portrait Pack do not move real money."),
+      h(
+        "p",
+        { id: "app-status", class: this.sampleError ? "status warning" : "status", role: "status", "aria-live": "polite", tabindex: "-1" },
+        this.sampleError,
+      ),
       h(
         "header",
         { class: "top" },
@@ -277,7 +297,14 @@ export class App {
           event.preventDefault();
           void this.score();
         },
-        onInput: () => this.readForm(),
+        onInput: () => {
+          this.readForm();
+          this.refreshIfStale();
+        },
+        onChange: () => {
+          this.readForm();
+          this.refreshIfStale();
+        },
       },
       h("h2", {}, "Photos"),
       drop,
@@ -349,6 +376,7 @@ export class App {
           checked: this.pro ? true : undefined,
           onChange: (event) => {
             this.pro = (event.target as HTMLInputElement).checked;
+            this.refreshIfStale();
           },
         }),
         "Pro mode. More accurate, about 22 MB, and slower. Adoption still uses the fast model.",
@@ -492,6 +520,54 @@ export class App {
     if (node) node.textContent = text;
   }
 
+  /** Identity of what a score describes: every photo in order, the cover, the listing, and the mode. */
+  private stateKey(): string {
+    return JSON.stringify({
+      photos: this.photos.map((photo) => photo.id),
+      cover: this.photos[this.cover]?.id ?? null,
+      listing: this.listing,
+      pro: this.pro,
+    });
+  }
+
+  /** The last result, only while it still describes the current cover photo, photos, listing, and mode. */
+  private freshResult(): Result | null {
+    if (!this.result || this.scoredKey === null) return null;
+    return this.scoredKey === this.stateKey() ? this.result : null;
+  }
+
+  private isStale(): boolean {
+    return this.result !== null && this.freshResult() === null;
+  }
+
+  private photoKey(): string {
+    return JSON.stringify({ photos: this.photos.map((photo) => photo.id), cover: this.photos[this.cover]?.id ?? null });
+  }
+
+  private staleReason(): string {
+    const photosChanged = this.scoredPhotos !== null && this.scoredPhotos !== this.photoKey();
+    if (!photosChanged && this.result && this.scoredListing !== null && this.scoredListing !== JSON.stringify(this.listing)) {
+      return "The listing changed after the last score. The earlier score is no longer attached. Score again on this device to see the new result.";
+    }
+    return STALE_MESSAGE;
+  }
+
+  /** After photos or the listing change, repaint the results so an outdated score is not shown as current. */
+  private refreshIfStale() {
+    if (!this.isStale()) return;
+    if (location.pathname === "/coach") this.paintResults();
+  }
+
+  private setSampleError(text: string) {
+    this.sampleError = text;
+    const node = document.getElementById("app-status");
+    if (node) {
+      node.textContent = text;
+      node.className = text ? "status warning" : "status";
+    }
+    if (text) this.setStatus(text);
+  }
+
   private paintPhotos() {
     const strip = document.getElementById("photo-strip");
     if (!strip) return;
@@ -529,12 +605,29 @@ export class App {
     }
     this.syncPhotoCount();
     this.paintPhotos();
+    this.refreshIfStale();
   }
 
-  async addSample(sample: Sample, replace: boolean) {
-    if (replace) this.clearPhotos();
-    if (this.photos.length >= 5) return;
+  /** Download and decode a sample without touching app state, so a failure changes nothing. */
+  private async decodeSample(sample: Sample): Promise<{ decoded: Decoded; tensor: Float32Array }> {
     const decoded = await decodeImage(sample.file);
+    try {
+      return { decoded, tensor: tensorFromBitmap(decoded.bitmap) };
+    } catch (error) {
+      decoded.bitmap.close();
+      if (decoded.revoke) URL.revokeObjectURL(decoded.displayUrl);
+      throw error;
+    }
+  }
+
+  private sampleFailure(sample: Sample, error: unknown): string {
+    const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
+    return `Could not load the sample “${sample.label}”${detail}. Nothing was changed. Check the connection, then press the sample button again to retry, or choose your own photo.`;
+  }
+
+  private placeSample(sample: Sample, loaded: { decoded: Decoded; tensor: Float32Array }, replace: boolean) {
+    if (replace) this.clearPhotos();
+    const { decoded, tensor } = loaded;
     this.photos.push({
       id: crypto.randomUUID(),
       name: sample.label,
@@ -543,7 +636,7 @@ export class App {
       displayUrl: decoded.displayUrl,
       revoke: decoded.revoke,
       bitmap: decoded.bitmap,
-      tensor: tensorFromBitmap(decoded.bitmap),
+      tensor,
     });
     if (replace || this.photos.length === 1) {
       this.listing = { ...sample.listing };
@@ -555,7 +648,33 @@ export class App {
       }
     }
     this.syncPhotoCount();
-    if (location.pathname === "/coach") this.render("/coach");
+  }
+
+  /** Add a sample on the coach page. Resolves true when the photo was added. */
+  async addSample(sample: Sample, replace: boolean): Promise<boolean> {
+    if (!replace && this.photos.length >= 5) {
+      this.setStatus("Five photos is the maximum. Remove one to add another.");
+      return false;
+    }
+    let loaded: { decoded: Decoded; tensor: Float32Array };
+    try {
+      loaded = await this.decodeSample(sample);
+    } catch (error) {
+      // Photos, listing, result, and URL stay exactly as they were.
+      this.setSampleError(this.sampleFailure(sample, error));
+      return false;
+    }
+    this.setSampleError("");
+    const active = document.activeElement;
+    const hadFocus = active instanceof HTMLElement && active !== document.body;
+    this.placeSample(sample, loaded, replace);
+    if (location.pathname === "/coach") {
+      this.render("/coach");
+      if (hadFocus && (document.activeElement === document.body || document.activeElement === null)) this.focusCoachHeading();
+    } else {
+      this.refreshIfStale();
+    }
+    return true;
   }
 
   private async addDecoded(source: Blob, name: string) {
@@ -596,6 +715,7 @@ export class App {
     this.photos.unshift(photo);
     this.cover = 0;
     this.paintPhotos();
+    this.refreshIfStale();
   }
 
   private removePhoto(index: number) {
@@ -606,14 +726,40 @@ export class App {
     }
     if (this.cover >= this.photos.length) this.cover = 0;
     this.paintPhotos();
+    this.refreshIfStale();
   }
 
+  private focusCoachHeading() {
+    const heading = this.root.querySelector("h1");
+    if (heading instanceof HTMLElement) {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
+
+  /** Open a sample from Judges, Home, or the results panel, score it, and land on the Coach heading. */
   async openSample(id: string) {
     const sample = SAMPLES.find((item) => item.id === id);
     if (!sample) return;
+    let loaded: { decoded: Decoded; tensor: Float32Array };
+    try {
+      // Load first. The URL only changes once the photo is ready.
+      loaded = await this.decodeSample(sample);
+    } catch (error) {
+      this.setSampleError(this.sampleFailure(sample, error));
+      const status = document.getElementById("app-status");
+      if (status instanceof HTMLElement && (document.activeElement === document.body || document.activeElement === null)) status.focus();
+      return;
+    }
+    this.setSampleError("");
     if (location.pathname !== "/coach") history.pushState({}, "", "/coach");
-    await this.addSample(sample, true);
+    this.placeSample(sample, loaded, true);
+    this.render("/coach", true);
     await this.score();
+    // Scoring repaints the results only. Keep keyboard focus on the Coach heading if it fell back to the page.
+    if (location.pathname === "/coach" && (document.activeElement === document.body || document.activeElement === null)) {
+      this.focusCoachHeading();
+    }
   }
 
   async score() {
@@ -689,10 +835,15 @@ export class App {
           .join(" · "),
         pro: this.pro,
       };
+      this.scoredKey = this.stateKey();
+      this.scoredListing = JSON.stringify(this.listing);
+      this.scoredPhotos = this.photoKey();
       this.setStatus("Scored on this device. The photo was not uploaded.");
       this.paintResults();
     } catch (error) {
-      this.setStatus(error instanceof Error ? error.message : "Scoring failed.");
+      const message = error instanceof Error && error.message ? error.message : "Scoring failed.";
+      this.setStatus(`${message} Press “Score on this device” to try again.`);
+      this.paintResults();
     } finally {
       this.busy = false;
       if (button instanceof HTMLButtonElement) button.disabled = false;
@@ -701,11 +852,24 @@ export class App {
 
   private paintResults() {
     const host = document.getElementById("results");
-    if (!host || !this.result) {
-      if (host) host.replaceChildren(h("div", { class: "panel empty" }, h("h2", {}, "Results"), h("p", {}, this.status)));
+    if (!host) return;
+    const result = this.freshResult();
+    if (!result) {
+      if (this.isStale()) {
+        host.replaceChildren(
+          h(
+            "div",
+            { class: "panel empty", id: "stale-results" },
+            h("h2", {}, "Results"),
+            h("p", { class: "warning", role: "status" }, this.staleReason()),
+            h("p", {}, "Press “Score on this device” to score the current cover photo and listing."),
+          ),
+        );
+        return;
+      }
+      host.replaceChildren(h("div", { class: "panel empty" }, h("h2", {}, "Results"), h("p", {}, this.status)));
       return;
     }
-    const result = this.result;
     const gate = result.petProb === null ? null : gateMessage(result.petProb);
     const previous = this.previous;
     const delta =
@@ -873,17 +1037,49 @@ export class App {
       preview.replaceChildren(h("p", {}, "Score a photo in the coach first."), h("a", { href: "/coach" }, "Go to the coach"));
       return;
     }
-    const result = this.result;
-    const story = (this.listing.description || "Looking for a home.").slice(0, 280);
-    const card = await drawAdoptionCard({
-      bitmap: photo.bitmap,
+    // Only a result computed for this exact cover photo, photos, and listing may appear on the card.
+    const result = this.freshResult();
+    const stale = this.isStale();
+    const story = stale ? STALE_CARD_STORY : (this.listing.description || "Looking for a home.").slice(0, 280);
+    const gate = result && result.petProb !== null ? gateMessage(result.petProb) : null;
+    const warning = gate && gate.level !== "ok" ? gate.message : null;
+    const notice = stale ? this.staleReason() : null;
+    const text: AdoptionCardText = {
       name: this.listing.name || "A pet",
       story,
       appeal: result?.appeal ?? null,
       p30: result?.outlook.p30 ?? null,
-      wait: result?.outlook.bandLabel ?? "",
-    });
-    preview.replaceChildren(card);
+      wait: stale ? "Score again to see a wait band" : result?.outlook.bandLabel ?? "",
+      notice,
+      warning,
+    };
+    const card = await drawAdoptionCard({ ...text, bitmap: photo.bitmap });
+    card.id = "card-canvas";
+    const lines = adoptionCardLines(text);
+    const summary = h(
+      "div",
+      { id: "card-summary", class: "card-summary" },
+      h("h2", {}, "Card text"),
+      h(
+        "dl",
+        {},
+        h("dt", {}, "Name"),
+        h("dd", { id: "card-summary-name" }, lines.name),
+        h("dt", {}, "Appeal"),
+        h("dd", { id: "card-summary-appeal" }, lines.appeal),
+        h("dt", {}, "Adoption outlook"),
+        h("dd", { id: "card-summary-chance" }, lines.chance),
+        h("dt", {}, "Wait band"),
+        h("dd", { id: "card-summary-wait" }, lines.wait),
+        h("dt", {}, "Description"),
+        h("dd", { id: "card-summary-story" }, lines.story),
+      ),
+      notice ? h("p", { id: "card-stale", class: "warning", role: "status" }, notice, " ", h("a", { href: "/coach" }, "Go to the coach and score again"), ".") : null,
+      warning ? h("p", { id: "card-warning", class: gate?.level === "none" ? "warning hard" : "warning" }, warning) : null,
+    );
+    // Keep the label identical to the text summary.
+    card.setAttribute("aria-label", adoptionCardLabel(text));
+    preview.replaceChildren(card, summary);
     const link = h("a", { class: "button", href: card.toDataURL("image/png"), download: "furframe-card.png" }, "Download PNG");
     preview.append(h("div", { class: "actions" }, link));
     const host = document.getElementById("card-form");
@@ -894,7 +1090,7 @@ export class App {
       story: () => story,
       appeal: () => result?.appeal ?? null,
       p30: () => result?.outlook.p30 ?? null,
-      waitBand: () => result?.outlook.bandLabel ?? "",
+      waitBand: () => (stale ? "" : result?.outlook.bandLabel ?? ""),
       photoJpeg: () => jpegDataUrl(photo.bitmap),
     });
   }

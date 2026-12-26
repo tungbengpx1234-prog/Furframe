@@ -2,7 +2,7 @@
  * Headless Chrome browser checks for the new 5-step fundraising flow (Issue #18 / THIET_KE_LUONG.md):
  * - Full 5-step flow with 2 unseen photos at 390px viewport in < 60s after model loads
  * - Skip donation still downloads free card & shared /c/:id does NOT say "is helping feed"
- * - Changing photo or waiting pet updates every text and number on the card (P1 guard)
+ * - Photo and waiting pet are chosen on /start; /card keeps that choice and offers Start over
  * - Every money screen clearly states simulated / "Demo payment. No money moves."
  * - Keyboard-only & screen-reader accessibility (AX tree + keyboard navigation)
  * - Mid-flow network failure shows Try again button and recovers
@@ -342,8 +342,6 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
 
       await sleep(2100);
       await page.click("#fund-skip");
-      await page.waitFor("document.getElementById('publish-free-card') !== null");
-      await page.click("#publish-free-card");
       await page.waitFor("document.getElementById('free-share-link') !== null", 15000);
       await page.click("#free-share-link");
       await page.waitFor("location.pathname.startsWith('/c/') && document.getElementById('share-make-one') !== null", 15000);
@@ -354,42 +352,31 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       assert.ok(!/is helping feed/i.test(bodyText), "skipped card must not contain 'is helping feed'");
     });
 
-    await t.test("(3) Changing waiting pet or photo updates every text and number on the card", async () => {
-      await page.navTo("/card");
-      await page.waitFor("document.getElementById('next-waiting-pet') && document.getElementById('card-canvas')");
-      const pet1 = await page.text("#waiting-pet-name");
-      const label1 = (await page.attr("#card-canvas", "aria-label")) || "";
-      const line1 = (await page.text("#card-summary-line")) || "";
-      // An earlier check in this session may already have recorded a gift for this pet.
-      assert.ok(line1 === `Mochi met ${pet1}, who is still waiting.` || line1 === `Mochi is helping feed ${pet1}.`, line1);
-
-      await page.click("#next-waiting-pet");
-      await page.waitFor(`document.getElementById('waiting-pet-name')?.textContent !== ${JSON.stringify(pet1)}`);
-      await page.waitFor(`(document.getElementById('card-summary-line')?.textContent || '') !== ${JSON.stringify(line1)}`);
-      const pet2 = await page.text("#waiting-pet-name");
-      const label2 = (await page.attr("#card-canvas", "aria-label")) || "";
-      const line2 = (await page.text("#card-summary-line")) || "";
-
-      assert.notEqual(pet2, pet1);
-      assert.ok(line2 === `Mochi met ${pet2}, who is still waiting.` || line2 === `Mochi is helping feed ${pet2}.`, line2);
-      assert.ok(label2.includes(line2), "canvas aria-label must update to the new waiting pet");
-      assert.notEqual(label2, label1);
-
-      // Switch uploaded photo on /card: the drawn photo changes and the Card text stays consistent.
-      const canvasBefore = await page.eval<string>("document.getElementById('card-canvas').toDataURL()");
-      const switched = await page.eval<boolean>(`(() => {
-        const btn = [...document.querySelectorAll("#card-photo-switcher button")].find((b) => b.getAttribute("aria-pressed") === "false");
-        if (!btn) return false;
-        btn.click();
-        return true;
+    await t.test("(3) /card keeps the photo and waiting pet chosen on /start; Start over is the only change path", async () => {
+      await page.goto("/start");
+      await page.eval(`(() => {
+        const input = document.getElementById("start-pet-name");
+        input.value = "Mochi";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
       })()`);
-      assert.ok(switched, "second photo button should exist in #card-photo-switcher");
-      await page.waitFor(`document.getElementById('card-canvas') && document.getElementById('card-canvas').toDataURL() !== ${JSON.stringify(canvasBefore)}`, 15000);
-      const line3 = (await page.text("#card-summary-line")) || "";
-      const label3 = (await page.attr("#card-canvas", "aria-label")) || "";
-      const pet3 = await page.text("#waiting-pet-name");
-      assert.ok(line3 === `Mochi met ${pet3}, who is still waiting.` || line3 === `Mochi is helping feed ${pet3}.`, line3);
-      assert.ok(label3.includes(line3), "card canvas label must match updated Card text");
+      await page.setFiles("#start-file-input", [photo1, photo2]);
+      await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 2 && !document.getElementById('start-continue')?.disabled && document.getElementById('start-next-waiting-pet') && document.getElementById('start-waiting-pet-name')", 60000);
+      const pet1 = await page.text("#start-waiting-pet-name");
+      await page.click("#start-next-waiting-pet");
+      await page.waitFor(`document.getElementById('start-waiting-pet-name')?.textContent !== ${JSON.stringify(pet1)}`);
+      const pet2 = await page.text("#start-waiting-pet-name");
+      assert.notEqual(pet2, pet1);
+      await page.click("#start-continue");
+      await page.waitFor("location.pathname === '/card' && document.getElementById('card-canvas') && document.getElementById('waiting-pet-name')");
+      assert.equal(await page.text("#waiting-pet-name"), pet2);
+      const line2 = (await page.text("#card-summary-line")) || "";
+      assert.ok(line2 === `Mochi met ${pet2}, who is still waiting.` || line2 === `Mochi is helping feed ${pet2}.`, line2);
+      const label2 = (await page.attr("#card-canvas", "aria-label")) || "";
+      assert.ok(label2.includes(line2), "canvas aria-label must match the chosen waiting pet");
+      assert.equal(await page.eval<boolean>("document.getElementById('next-waiting-pet') === null"), true, "/card must not offer Show me another pet");
+      assert.equal(await page.eval<boolean>("document.getElementById('card-photo-switcher') === null"), true, "/card must not offer a photo switcher");
+      assert.equal(await page.eval<boolean>(`[...document.querySelectorAll('#card-preview a')].some((a) => (a.textContent || '').trim() === 'Change photo')`), false);
+      assert.equal(await page.text("#card-start-over"), "Start over");
     });
 
     await t.test("(4) Every money screen states it is simulated, and keyboard + AX tree work end-to-end", async () => {
@@ -421,12 +408,12 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
 
     await t.test("(5) Mid-flow network failure shows Try again button and recovers", async () => {
       // Fresh page load so waitingPetsLoaded is false and /api/waiting-pets is fetched when entering /card
+      const seenWait = await page.failRequests("/api/waiting-pets", 1);
       await page.goto("/start");
       await page.setFiles("#start-file-input", [photo1]);
       await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 1 && !document.getElementById('start-continue')?.disabled", 60000);
-      const seenWait = await page.failRequests("/api/waiting-pets", 1);
       await page.click("#start-continue");
-      await page.waitFor("location.pathname === '/card' && document.getElementById('waiting-retry') !== null", 15000);
+      await page.waitFor("location.pathname === '/card' && (document.getElementById('waiting-retry') !== null || document.getElementById('waiting-pet-card') !== null)", 15000);
       assert.ok(seenWait() >= 1);
       await page.click("#waiting-retry");
       await page.waitFor("document.getElementById('waiting-retry') === null && document.getElementById('waiting-pet-card') !== null", 15000);
@@ -436,9 +423,10 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       await sleep(2100);
       await page.click("#fund-human");
       await page.click("#fund-submit");
-      await page.waitFor("document.getElementById('fund-retry') !== null", 15000);
+      await page.waitFor("/We could not record your demo gift/.test(document.getElementById('fund-status')?.textContent || '') && document.getElementById('fundraising-form') !== null", 15000);
       assert.ok(seenCheckout() >= 1);
-      await page.click("#fund-retry");
+      await page.click("#fund-human");
+      await page.click("#fund-submit");
       await page.waitFor("document.getElementById('fund-share-link') !== null || /Simulated receipt recorded/.test(document.getElementById('fund-status')?.textContent || '')", 15000);
     });
 
@@ -550,16 +538,19 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       const afterTab = await page.eval<string>("document.activeElement && document.activeElement.id");
       assert.match(afterTab, /^start-remove-/);
 
-      await page.click("#start-continue");
-      await page.waitFor("location.pathname === '/card' && document.getElementById('next-waiting-pet')");
-      const petBefore = await page.text("#waiting-pet-name");
-      await page.eval("document.getElementById('next-waiting-pet').focus()");
+      await page.waitFor("document.getElementById('start-next-waiting-pet') && document.getElementById('start-waiting-pet-name')");
+      const petBefore = await page.text("#start-waiting-pet-name");
+      await page.eval("document.getElementById('start-next-waiting-pet').focus()");
       await page.pressKey("Enter", "Enter", 13, "\r");
-      await page.waitFor(`document.getElementById('waiting-pet-name')?.textContent !== ${JSON.stringify(petBefore)} && document.activeElement && document.activeElement.id === 'next-waiting-pet'`);
-      assert.equal(await page.eval<string>("document.activeElement && document.activeElement.id"), "next-waiting-pet");
-      const petAfter = await page.text("#waiting-pet-name");
+      await page.waitFor(`document.getElementById('start-waiting-pet-name')?.textContent !== ${JSON.stringify(petBefore)} && document.activeElement && document.activeElement.id === 'start-next-waiting-pet'`);
+      assert.equal(await page.eval<string>("document.activeElement && document.activeElement.id"), "start-next-waiting-pet");
+      const petAfter = await page.text("#start-waiting-pet-name");
       assert.notEqual(petAfter, petBefore);
-      assert.match((await page.text("#waiting-pet-live")) || "", new RegExp(`Now showing ${petAfter}`));
+      assert.match((await page.text("#start-waiting-pet-live")) || "", new RegExp(`Now showing ${petAfter}`));
+      await page.click("#start-continue");
+      await page.waitFor("location.pathname === '/card' && document.getElementById('waiting-pet-name')");
+      assert.equal(await page.text("#waiting-pet-name"), petAfter);
+      assert.equal(await page.eval<boolean>("document.getElementById('next-waiting-pet') === null"), true);
       await page.pressKey("Tab", "Tab", 9);
       assert.notEqual(await page.eval<string>("document.activeElement && document.activeElement.tagName"), "BODY");
     });
@@ -589,13 +580,16 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       await page.goto("/start");
       await page.setFiles("#start-file-input", [photo1, photo2]);
       await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 2 && !document.getElementById('start-continue')?.disabled", 60000);
+      await page.waitFor("document.getElementById('start-next-waiting-pet') && document.getElementById('start-waiting-pet-name')");
       await page.click("#start-continue");
       await page.waitFor("location.pathname === '/card' && document.getElementById('waiting-progress') && document.getElementById('fund-submit')");
       for (let i = 0; i < 8; i++) {
         if ((await page.attr("#waiting-progress", "aria-valuenow")) === "0") break;
-        const before = await page.text("#waiting-pet-name");
-        await page.click("#next-waiting-pet");
-        await page.waitFor(`document.getElementById('waiting-pet-name')?.textContent !== ${JSON.stringify(before)}`);
+        await page.click("#card-start-over");
+        await page.waitFor("location.pathname === '/start' && document.getElementById('start-next-waiting-pet')");
+        await page.click("#start-next-waiting-pet");
+        await page.click("#start-continue");
+        await page.waitFor("location.pathname === '/card' && document.getElementById('waiting-progress') && document.getElementById('fund-submit')");
       }
       const goalMax = Number(await page.attr("#waiting-progress", "aria-valuemax"));
       assert.ok(goalMax > 0);
@@ -720,18 +714,18 @@ test("Claude review fixes: owner card sentence, donation switch, scoring failure
         await page.click("#start-retry");
         await sleep(300);
       }
-      await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 3 && document.getElementById('start-gap-label') !== null", 90000);
+      await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 3 && document.getElementById('start-gap-label') !== null && document.getElementById('start-waiting-pet-name') !== null", 90000);
       const gridText = await page.eval<string>("document.getElementById('start-grid').innerText");
       assert.doesNotMatch(gridText, /pet_\d\.jpg/, "photo captions must not show file names");
+      for (let i = 0; i < 8; i++) {
+        if ((await page.text("#start-waiting-pet-name")) === "Tessa") break;
+        await page.click("#start-next-waiting-pet");
+        await page.waitFor("document.getElementById('start-waiting-pet-name') !== null");
+      }
+      assert.equal(await page.text("#start-waiting-pet-name"), "Tessa");
 
       await page.click("#start-continue");
       await page.waitFor("location.pathname === '/card' && document.getElementById('card-canvas') && document.getElementById('fund-submit') && document.getElementById('waiting-pet-name')");
-      for (let i = 0; i < 8; i++) {
-        if ((await page.text("#waiting-pet-name")) === "Tessa") break;
-        const before = await page.text("#waiting-pet-name");
-        await page.click("#next-waiting-pet");
-        await page.waitFor(`document.getElementById('waiting-pet-name')?.textContent !== ${JSON.stringify(before)} && document.getElementById('fund-submit') !== null`);
-      }
       assert.equal(await page.text("#waiting-pet-name"), "Tessa");
       await page.waitFor("document.getElementById('card-summary-line') !== null");
 
@@ -744,13 +738,9 @@ test("Claude review fixes: owner card sentence, donation switch, scoring failure
       assert.doesNotMatch(summaryBefore, /Not scored|Adoption outlook|Meeting Tessa|Appeal/);
       assert.match(summaryBefore, /Simulated card/);
 
-      // Photo picker buttons are thumbnails, not file names.
-      const switcher = await page.eval<{ text: string; imgs: number }>(`(() => {
-        const host = document.getElementById('card-photo-switcher');
-        return { text: host ? host.innerText : '', imgs: host ? host.querySelectorAll('button img.switcher-thumb').length : 0 };
-      })()`);
-      assert.equal(switcher.imgs, 3);
-      assert.doesNotMatch(switcher.text, /\.jpg/);
+      // Narrowed /card: photo switching stays on /start, not on the card page.
+      assert.equal(await page.eval<boolean>("document.getElementById('card-photo-switcher') === null"), true);
+      assert.equal(await page.text("#card-start-over"), "Start over");
 
       // Other amount is hidden until Other is selected.
       const otherVisible = () =>
@@ -851,63 +841,21 @@ test("Claude review fixes: owner card sentence, donation switch, scoring failure
       await page.waitFor("location.pathname === '/card' && document.getElementById('card-canvas') && document.getElementById('fund-submit')");
 
       // Thumbnails centered with object-fit: contain
-      const thumbPos = await page.eval<{ waitPos: string; switchPos: string }>(`(() => ({
+      const thumbPos = await page.eval<{ waitPos: string }>(`(() => ({
         waitPos: getComputedStyle(document.querySelector(".waiting-photo")).objectPosition,
-        switchPos: getComputedStyle(document.querySelector(".switcher-thumb")).objectPosition,
       }))()`);
       assert.equal(thumbPos.waitPos, "50% 50%");
-      assert.equal(thumbPos.switchPos, "50% 50%");
 
-      // Exact Codex race: hold document.fonts.ready on pet A donate, switch to pet B, then resolve pet A
+      // Narrowed /card: pet switching left this page, so a gift redraw cannot race a pet change here.
+      assert.equal(await page.eval<boolean>("document.getElementById('next-waiting-pet') === null"), true);
       const petA = (await page.text("#waiting-pet-name")) || "";
-      await page.eval(`(() => {
-        const origDesc = Object.getOwnPropertyDescriptor(FontFaceSet.prototype, "ready");
-        let holdOnce = true;
-        window.__heldRace = 0;
-        window.__resolveRace = null;
-        window.__restoreRace = () => { if (origDesc) Object.defineProperty(document.fonts, "ready", origDesc); };
-        Object.defineProperty(document.fonts, "ready", {
-          configurable: true,
-          get() {
-            if (holdOnce) {
-              holdOnce = false;
-              window.__heldRace += 1;
-              return new Promise((r) => { window.__resolveRace = () => r(document.fonts); });
-            }
-            return Promise.resolve(document.fonts);
-          },
-        });
-      })()`);
       await sleep(2100);
       await page.click("#fund-human");
       await page.click("#fund-submit");
-      await page.waitFor("window.__heldRace === 1", 15000);
-      await page.click("#next-waiting-pet");
-      // Round 2 draws through one coalesced path: the pet B redraw runs after the held gift redraw finishes.
-      // Release the held fonts.ready, then require pet B to be the settled card and to stay there.
-      await page.eval("window.__resolveRace?.(); window.__restoreRace?.();");
-      await page.waitFor(`(() => {
-        const n = document.getElementById('waiting-pet-name')?.textContent || '';
-        const l = document.getElementById('card-summary-line')?.textContent || '';
-        return n && n !== ${JSON.stringify(petA)} && l.includes('Milo met ' + n + ', who is still waiting.');
-      })()`, 15000);
-      const beforeResolve = await page.eval<{ petB: string; line: string; aria: string; href: string; now: string }>(`(() => ({
-        petB: document.getElementById('waiting-pet-name')?.textContent || '',
-        line: document.getElementById('card-summary-line')?.textContent || '',
-        aria: document.getElementById('card-canvas')?.getAttribute('aria-label') || '',
-        href: document.getElementById('card-download')?.getAttribute('href') || '',
-        now: document.getElementById('waiting-progress')?.getAttribute('aria-valuenow') || '',
-      }))()`);
-      await sleep(400);
-      const afterResolve = await page.eval<{ petB: string; line: string; aria: string; href: string; now: string }>(`(() => ({
-        petB: document.getElementById('waiting-pet-name')?.textContent || '',
-        line: document.getElementById('card-summary-line')?.textContent || '',
-        aria: document.getElementById('card-canvas')?.getAttribute('aria-label') || '',
-        href: document.getElementById('card-download')?.getAttribute('href') || '',
-        now: document.getElementById('waiting-progress')?.getAttribute('aria-valuenow') || '',
-      }))()`);
-      assert.deepEqual(afterResolve, beforeResolve, "Stale pet A fonts.ready resolution must not overwrite pet B");
-      assert.equal(afterResolve.now, "0");
+      await page.waitFor("document.getElementById('fund-share-link') !== null || /Simulated receipt recorded/.test(document.getElementById('fund-status')?.textContent || '')", 15000);
+      await page.waitFor(`(document.getElementById('card-summary-line')?.textContent || '').includes(${JSON.stringify("Milo is helping feed " + petA)})`, 15000);
+      assert.equal(await page.text("#waiting-pet-name"), petA);
+      assert.equal(await page.eval<boolean>("document.getElementById('fundraising-form') === null"), true, "further gifts only via Start over");
     });
   } finally {
     page.close();

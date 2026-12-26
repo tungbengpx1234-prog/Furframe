@@ -39,7 +39,7 @@ import {
   localWaitingPetById,
   saveLocalRescuePet,
 } from "./browser-ledger";
-import { clearMoneyWidgets, mountFundraisingForm, mountMoneyForm } from "./money";
+import { clearMoneyWidgets, mountFundraisingForm, mountMoneyForm, type FrozenCardRecord } from "./money";
 import { adoptionCardLabel, adoptionCardLines, drawAdoptionCard, drawEnhanced, drawPoster, type AdoptionCardText } from "./render";
 import { CREDITS, SAMPLES, type Sample } from "./samples";
 
@@ -131,12 +131,8 @@ export class App {
   private scoreGen = 0;
   /** Bumped on every page render so an in-flight card paint cannot write into a page that was replaced. */
   private cardPageGen = 0;
-  private cardDrawing = false;
-  private cardRedrawQueued = false;
-  private cardPreview: HTMLElement | null = null;
-  private cardRestore: { focusId?: string; announcePet?: boolean } | undefined;
-  /** Last simulated donation receipt, kept so a rebuilt form still shows the pet that received the gift. */
-  private lastGiftReceipt: { text: string; cardPath: string | null } | null = null;
+  /** Frozen gift or skip from the /card click. Receipt and card redraw read this record only. */
+  private cardOutcome: { record: FrozenCardRecord; withGift: boolean } | null = null;
   /** Photos, cover, listing, and mode exactly as they were when `result` was computed. */
   private scoredKey: string | null = null;
   /** Listing exactly as it was when `result` was computed, to tell listing edits apart from photo changes. */
@@ -162,6 +158,7 @@ export class App {
   waitingPetsLoaded = false;
   waitingPetsError = "";
   waitingPetIndex = 0;
+  private startPetAnnounce = "";
   rescueStatus = "";
   rescueBusy = false;
 
@@ -198,8 +195,7 @@ export class App {
 
   render(path = location.pathname, focusHeading = false) {
     this.cardPageGen++;
-    this.cardRedrawQueued = false;
-    this.cardRestore = undefined;
+    if (path !== "/card") this.cardOutcome = null;
     clearMoneyWidgets();
     const page = this.page(path);
     this.root.replaceChildren(this.shell(path, page));
@@ -209,7 +205,10 @@ export class App {
       heading.focus();
     }
     if (path === "/coach") this.paintPhotos();
-    if (path === "/start") this.paintStartPhotos();
+    if (path === "/start") {
+      this.paintStartPhotos();
+      this.paintStartWaitingPet();
+    }
   }
 
   private shell(path: string, page: HTMLElement): HTMLElement {
@@ -407,6 +406,7 @@ export class App {
       h("div", { id: "start-retry-host" }),
       h("div", { id: "start-gap-host" }),
       h("div", { id: "start-grid", class: "start-grid" }),
+      h("div", { id: "start-waiting-host" }),
       h("div", { class: "actions" }, continueBtn),
     );
   }
@@ -694,6 +694,63 @@ export class App {
     });
     grid.replaceChildren(...nodes);
     if (restoreId) document.getElementById(restoreId)?.focus();
+  }
+
+  /** Waiting-pet choice lives on /start. /card shows the pet already chosen here. */
+  private paintStartWaitingPet() {
+    const host = document.getElementById("start-waiting-host");
+    if (!host) return;
+    const keepFocus = document.activeElement?.id === "start-next-waiting-pet";
+    void this.ensureWaitingPets(false).then(() => {
+      if (location.pathname !== "/start" || document.getElementById("start-waiting-host") !== host) return;
+      const pet = this.currentWaitingPet();
+      if (!pet) {
+        host.replaceChildren(h("p", { class: "hint" }, "No waiting demo pet is available yet."));
+        return;
+      }
+      host.replaceChildren(
+        h(
+          "article",
+          { class: "panel waiting-card", id: "start-waiting-card" },
+          h("h2", {}, "Waiting pet for this card"),
+          h("p", { class: "hint" }, "Pick the waiting pet here. The card page keeps this choice."),
+          h(
+            "div",
+            { class: "waiting-head" },
+            h("img", { class: "waiting-photo", src: pet.photoUrl, alt: `${pet.name}, ${pet.species === 2 ? "cat" : "dog"}` }),
+            h(
+              "div",
+              {},
+              h("h3", { id: "start-waiting-pet-name" }, pet.name),
+              h("p", { class: "hint" }, `${formatAgeMonths(pet.ageMonths)} · ${pet.rescueName}`),
+            ),
+          ),
+          h("p", { id: "start-waiting-pet-live", class: "hint", role: "status", "aria-live": "polite" }, this.startPetAnnounce),
+          h(
+            "div",
+            { class: "actions" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: "button button-quiet",
+                id: "start-next-waiting-pet",
+                onClick: () => {
+                  if (this.waitingPets.length > 1) {
+                    this.waitingPetIndex = (this.waitingPetIndex + 1) % this.waitingPets.length;
+                    const next = this.currentWaitingPet();
+                    this.startPetAnnounce = next ? `Now showing ${next.name}.` : "";
+                    this.paintStartWaitingPet();
+                  }
+                },
+              },
+              "Show me another pet",
+            ),
+          ),
+        ),
+      );
+      if (keepFocus) document.getElementById("start-next-waiting-pet")?.focus();
+    });
   }
 
   private async ensureWaitingPets(forceReload = false) {
@@ -1713,7 +1770,7 @@ export class App {
   }
 
   private cardPage(): HTMLElement {
-    this.lastGiftReceipt = null;
+    this.cardOutcome = null;
     const preview = h("div", { id: "card-preview", class: "preview" });
     const right = h("div", { id: "waiting-pet-column", class: "stack" }, h("div", { id: "waiting-pet-panel" }), h("div", { id: "card-form" }));
     const page = h(
@@ -1723,54 +1780,13 @@ export class App {
       h("p", {}, "Download your card for free, or meet a waiting rescue pet and send a simulated care gift."),
       h("div", { class: "card-split" }, preview, right),
     );
-    queueMicrotask(() => this.requestCardRedraw(preview));
+    queueMicrotask(() => void this.paintCard(preview));
     return page;
   }
 
   private selectedStartPhoto(): StartPhoto | null {
     if (!this.startPhotos.length) return null;
     return this.startPhotos.find((p) => p.id === this.startSelectedId) ?? this.startPhotos[0] ?? null;
-  }
-
-  /**
-   * Single draw scheduler for the card page. Clicks and gift completion only update state and call
-   * requestCardRedraw. At most one paint runs at a time; requests that arrive while a paint is in
-   * flight are coalesced into one more paint afterwards. Every paint reads the current state, so the
-   * final canvas, text/ARIA, download link, switcher, panel, and form match the latest state.
-   */
-  private requestCardRedraw(preview: HTMLElement, restore?: { focusId?: string; announcePet?: boolean }) {
-    this.cardPreview = preview;
-    if (restore) {
-      this.cardRestore = {
-        focusId: restore.focusId ?? this.cardRestore?.focusId,
-        announcePet: Boolean(restore.announcePet || this.cardRestore?.announcePet),
-      };
-    }
-    if (this.cardDrawing) {
-      this.cardRedrawQueued = true;
-      return;
-    }
-    void this.drainCardDraws();
-  }
-
-  private async drainCardDraws() {
-    this.cardDrawing = true;
-    try {
-      do {
-        this.cardRedrawQueued = false;
-        const preview = this.cardPreview;
-        const restore = this.cardRestore;
-        this.cardRestore = undefined;
-        if (!preview) break;
-        try {
-          await this.paintCard(preview, restore);
-        } catch (error) {
-          console.error(error);
-        }
-      } while (this.cardRedrawQueued);
-    } finally {
-      this.cardDrawing = false;
-    }
   }
 
   private currentCardPhoto(): { useStart: boolean; photo: Photo | null } {
@@ -1783,94 +1799,52 @@ export class App {
     return this.waitingPets[this.waitingPetIndex] ?? null;
   }
 
-  private cardStateKey(): string {
-    const { photo } = this.currentCardPhoto();
-    const pet = this.currentWaitingPet();
-    return JSON.stringify([
-      photo?.id ?? null,
-      pet?.id ?? null,
-      pet?.fundedCents ?? null,
-      pet ? this.fundedWaitingPetIds.has(pet.id) : false,
-      this.startPetName,
-      this.waitingPets.map((p) => p.id).join(","),
-      this.waitingPetsError,
-    ]);
-  }
-
   private cardPreviewAlive(preview: HTMLElement, gen: number): boolean {
     return gen === this.cardPageGen && preview.isConnected && document.getElementById("card-preview") === preview;
   }
 
-  private syncPhotoSwitcher(preview: HTMLElement) {
-    const selected = this.selectedStartPhoto()?.id ?? null;
-    for (const btn of Array.from(preview.querySelectorAll("#card-photo-switcher button"))) {
-      const on = btn.getAttribute("data-photo-id") === selected;
-      btn.setAttribute("aria-pressed", on ? "true" : "false");
-      btn.className = on ? "button" : "button button-quiet";
-    }
-  }
-
-  /** Photo and waiting pet selected at the moment of the call, for publish and checkout. */
-  private currentCardPublishFields(): {
-    petName: string;
-    story: (withGift: boolean, pet: WaitingPet | null) => string;
-    appeal: number | null;
-    p30: number | null;
-    waitBand: string;
-    bitmap: ImageBitmap | null;
-    waitingPet: WaitingPet | null;
-  } {
+  /** Snapshot used only inside the Help feed / Skip click, before any await. */
+  private currentCardSnapshot() {
     const { useStart, photo } = this.currentCardPhoto();
     const pet = this.currentWaitingPet();
     if (useStart) {
       const petName = this.startPetName.trim() || "My pet";
       const lite = (photo as StartPhoto | null)?.lite ?? null;
       return {
-        petName,
-        story: (withGift, storyPet) =>
-          storyPet
-            ? withGift
-              ? `${petName} is helping feed ${storyPet.name}.`
-              : `${petName} met ${storyPet.name}, who is still waiting.`
-            : "Portrait card created on this device.",
+        ownerPetName: petName,
         appeal: lite?.appeal ?? null,
         p30: null,
         waitBand: pet ? waitRateInTen(pet.pWait100).phrase : "",
         bitmap: photo?.bitmap ?? null,
         waitingPet: pet,
+        storyWithGift: pet ? `${petName} is helping feed ${pet.name}.` : "Portrait card created on this device.",
+        storyWithoutGift: pet ? `${petName} met ${pet.name}, who is still waiting.` : "Portrait card created on this device.",
       };
     }
     const result = this.freshResult();
     const stale = this.isStale();
     const coachStory = stale ? STALE_CARD_STORY : (this.listing.description || "Looking for a home.").slice(0, 280);
     return {
-      petName: this.listing.name || "A pet",
-      story: () => coachStory,
+      ownerPetName: this.listing.name || "A pet",
       appeal: result?.appeal ?? null,
       p30: result?.outlook.p30 ?? null,
-      waitBand: stale ? "" : result?.outlook.bandLabel ?? "",
+      waitBand: pet ? waitRateInTen(pet.pWait100).phrase : stale ? "" : result?.outlook.bandLabel ?? "",
       bitmap: photo?.bitmap ?? null,
       waitingPet: pet,
+      storyWithGift: coachStory,
+      storyWithoutGift: coachStory,
     };
   }
 
-  /** Show the stored donation receipt, named for the pet that received the gift, on a rebuilt form. */
-  private restoreGiftReceipt(formHost: HTMLElement) {
-    const receipt = this.lastGiftReceipt;
-    const status = formHost.querySelector("#fund-status");
-    if (!receipt || !(status instanceof HTMLElement)) return;
-    if ((status.textContent || "").trim() !== "") return;
-    status.textContent = receipt.text;
-    if (receipt.cardPath) status.append(" ", h("a", { href: receipt.cardPath, id: "fund-share-link" }, "Open shared card"));
-  }
-
-  private async paintCard(preview: HTMLElement, restore?: { focusId?: string; announcePet?: boolean }) {
+  private async paintCard(preview: HTMLElement) {
     const gen = this.cardPageGen;
+    const outcome = this.cardOutcome;
     const initial = this.currentCardPhoto();
     const useStart = initial.useStart;
-    const photo = initial.photo;
+    const photo = outcome ? null : initial.photo;
+    const drawnBitmap = outcome ? outcome.record.bitmap : photo?.bitmap ?? null;
 
-    if (!photo) {
+    if (!drawnBitmap) {
       preview.replaceChildren(
         h("p", {}, "Add a photo first to make your pet's card."),
         h(
@@ -1885,41 +1859,39 @@ export class App {
 
     await this.ensureWaitingPets(false);
     if (!this.cardPreviewAlive(preview, gen)) return;
-    // Read the selection after the await: a click while loading already changed it.
     const latest = this.currentCardPhoto();
-    const drawnPhoto = latest.photo ?? photo;
-    const startPhoto = latest.useStart ? (drawnPhoto as StartPhoto) : null;
-    const stateKey = this.cardStateKey();
-    const activePet = this.currentWaitingPet();
+    const startPhoto = !outcome && latest.useStart ? ((latest.photo ?? photo) as StartPhoto) : null;
+    const activePet = outcome ? outcome.record.waitingPet : this.currentWaitingPet();
+    const livePet = activePet ? this.waitingPets.find((p) => p.id === activePet.id) ?? activePet : null;
 
     let text: AdoptionCardText;
     let gateLevel: "ok" | "soft" | "none" = "ok";
-    let storyForPublish: (withGift?: boolean) => string;
-    let appealForPublish: number | null;
-    let p30ForPublish: number | null;
-    let waitBandForPublish: string;
     let ownerLine: string | null = null;
 
-    if (useStart && startPhoto) {
+    if (outcome && useStart) {
+      const petName = outcome.record.ownerPetName;
+      const warning = null;
+      ownerLine = outcome.withGift ? outcome.record.storyWithGift : outcome.record.storyWithoutGift;
+      text = {
+        name: petName,
+        story: ownerLine,
+        appeal: null,
+        p30: null,
+        wait: "",
+        notice: null,
+        warning,
+        ownerLine,
+      };
+    } else if (useStart && (startPhoto || outcome)) {
       const petName = this.startPetName.trim() || "My pet";
-      const lite = startPhoto.lite ?? null;
+      const lite = startPhoto?.lite ?? null;
       const gate = lite ? gateMessage(lite.petProb) : null;
       gateLevel = gate?.level ?? "ok";
       const warning = gate && gate.level !== "ok" ? gate.message : null;
-      storyForPublish = (withGift?: boolean) =>
-        activePet
-          ? withGift
-            ? `${petName} is helping feed ${activePet.name}.`
-            : `${petName} met ${activePet.name}, who is still waiting.`
-          : "Portrait card created on this device.";
-      appealForPublish = lite?.appeal ?? null;
-      p30ForPublish = null;
-      waitBandForPublish = activePet ? waitRateInTen(activePet.pWait100).phrase : "";
-      // The owner's own pet is not waiting for adoption: one plain sentence about the waiting pet instead.
-      ownerLine = activePet
-        ? this.fundedWaitingPetIds.has(activePet.id)
-          ? `${petName} is helping feed ${activePet.name}.`
-          : `${petName} met ${activePet.name}, who is still waiting.`
+      ownerLine = livePet
+        ? this.fundedWaitingPetIds.has(livePet.id)
+          ? `${petName} is helping feed ${livePet.name}.`
+          : `${petName} met ${livePet.name}, who is still waiting.`
         : "Portrait card created on this device.";
       text = {
         name: petName,
@@ -1932,36 +1904,26 @@ export class App {
         ownerLine,
       };
     } else {
-      // Coach flow: only a result computed for this exact cover photo, photos, and listing may appear on the card.
       const result = this.freshResult();
       const stale = this.isStale();
       const coachStory = stale ? STALE_CARD_STORY : (this.listing.description || "Looking for a home.").slice(0, 280);
-      storyForPublish = () => coachStory;
       const gate = result && result.petProb !== null ? gateMessage(result.petProb) : null;
       gateLevel = gate?.level ?? "ok";
       const warning = gate && gate.level !== "ok" ? gate.message : null;
       const notice = stale ? this.staleReason() : null;
-      appealForPublish = result?.appeal ?? null;
-      p30ForPublish = result?.outlook.p30 ?? null;
-      waitBandForPublish = stale ? "" : result?.outlook.bandLabel ?? "";
       text = {
         name: this.listing.name || "A pet",
-        story: storyForPublish(false),
-        appeal: appealForPublish,
-        p30: p30ForPublish,
+        story: coachStory,
+        appeal: result?.appeal ?? null,
+        p30: result?.outlook.p30 ?? null,
         wait: stale ? "Score again to see a wait band" : result?.outlook.bandLabel ?? "",
         notice,
         warning,
       };
     }
 
-    const card = await drawAdoptionCard({ ...text, bitmap: drawnPhoto.bitmap });
+    const card = await drawAdoptionCard({ ...text, bitmap: drawnBitmap });
     if (!this.cardPreviewAlive(preview, gen)) return;
-    if (this.cardStateKey() !== stateKey) {
-      // The selection or funding changed while drawing. Do not commit a stale snapshot; paint again.
-      this.cardRedrawQueued = true;
-      return;
-    }
     card.id = "card-canvas";
     const lines = adoptionCardLines(text);
     const summary = h(
@@ -1998,7 +1960,6 @@ export class App {
         : null,
       text.warning ? h("p", { id: "card-warning", class: gateLevel === "none" ? "warning hard" : "warning" }, text.warning) : null,
     );
-    // Keep the label identical to the text summary.
     card.setAttribute("aria-label", adoptionCardLabel(text));
 
     const downloadUrl = card.toDataURL("image/png");
@@ -2007,51 +1968,18 @@ export class App {
       { class: "button", id: "card-download", href: downloadUrl, download: "furframe-card.png" },
       "Download card (free)",
     );
-
-    const switcher =
-      useStart && this.startPhotos.length > 1
-        ? h(
-            "div",
-            { class: "actions", id: "card-photo-switcher" },
-            ...this.startPhotos.map((p, idx) =>
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: p.id === this.startSelectedId ? "button" : "button button-quiet",
-                  "aria-pressed": p.id === this.startSelectedId ? "true" : "false",
-                  "data-photo-id": p.id,
-                  onClick: () => {
-                    // Single source of truth: the selected photo changes now, before any redraw.
-                    this.startSelectedId = p.id;
-                    this.syncPhotoSwitcher(preview);
-                    this.requestCardRedraw(preview);
-                  },
-                },
-                h("img", { class: "switcher-thumb", src: p.displayUrl, alt: "" }),
-                h("span", {}, `Photo #${idx + 1}`),
-              ),
-            ),
-          )
-        : null;
-
-    const skipHost = h("div", { id: "skip-card-host" });
-    const previousSkip = preview.querySelector("#skip-card-host");
-    if (previousSkip) skipHost.replaceChildren(...Array.from(previousSkip.childNodes));
-    const previewNodes: Node[] = [
+    const startOverHref = useStart || this.flowMode === "fundraising" ? "/start" : "/coach";
+    preview.replaceChildren(
       card,
-      h("div", { class: "actions" }, downloadLink, h("a", { class: "button button-quiet", href: useStart ? "/start" : "/coach" }, "Change photo")),
-    ];
-    if (switcher) previewNodes.push(switcher);
-    previewNodes.push(skipHost, summary);
-    preview.replaceChildren(...previewNodes);
+      h("div", { class: "actions" }, downloadLink, h("a", { href: startOverHref, id: "card-start-over" }, "Start over")),
+      summary,
+    );
 
-    // Right column: waiting pet + simulated fundraising form
     const waitingPanel = document.getElementById("waiting-pet-panel");
     const formHost = document.getElementById("card-form");
     if (!waitingPanel || !formHost) return;
 
-    if (!activePet) {
+    if (!livePet) {
       waitingPanel.replaceChildren(
         h("div", { class: "panel" }, h("h2", {}, "All demo pets are funded!"), h("p", {}, "Every waiting pet in this session has reached its 30-day care goal.")),
       );
@@ -2059,9 +1987,9 @@ export class App {
       return;
     }
 
-    const pctFunded = Math.min(100, Math.round((activePet.fundedCents / Math.max(1, activePet.goalCents)) * 100));
-    const reasons = activePet.reasons.length ? activePet.reasons : explainWaitingPet(blankListing(), activePet.fairnessSlot);
-    const displayReasons = activePet.fairnessSlot
+    const pctFunded = Math.min(100, Math.round((livePet.fundedCents / Math.max(1, livePet.goalCents)) * 100));
+    const reasons = livePet.reasons.length ? livePet.reasons : explainWaitingPet(blankListing(), livePet.fairnessSlot);
+    const displayReasons = livePet.fairnessSlot
       ? [
           ...reasons.filter((r) => !r.startsWith("Human fairness rule")).slice(0, 2),
           "Human fairness rule (1 in 5): reserved a slot for a 0–2 month or 60+ month pet because the model under-detects those groups. This rule is set by people, not learned by the model.",
@@ -2077,7 +2005,7 @@ export class App {
             id: "waiting-retry",
             onClick: async () => {
               await this.ensureWaitingPets(true);
-              this.requestCardRedraw(preview);
+              void this.paintCard(preview);
             },
           },
           "Try again",
@@ -2093,25 +2021,24 @@ export class App {
     waitingNodes.push(
       h(
         "article",
-        { class: "panel waiting-card", id: "waiting-pet-card", "data-waiting-pet-id": activePet.id },
+        { class: "panel waiting-card", id: "waiting-pet-card", "data-waiting-pet-id": livePet.id },
         h(
           "div",
           { class: "waiting-head" },
-          h("img", { class: "waiting-photo", src: activePet.photoUrl, alt: `${activePet.name}, ${activePet.species === 2 ? "cat" : "dog"}` }),
+          h("img", { class: "waiting-photo", src: livePet.photoUrl, alt: `${livePet.name}, ${livePet.species === 2 ? "cat" : "dog"}` }),
           h(
             "div",
             {},
-            h("span", { class: "badge-demo" }, activePet.isLocal ? "Local browser listing" : "Demo listing"),
-            h("h2", { id: "waiting-pet-name" }, activePet.name),
-            h("p", { class: "hint", id: "waiting-pet-meta" }, `${formatAgeMonths(activePet.ageMonths)} · ${activePet.rescueName}`),
-            h("p", { id: "waiting-pet-live", class: "hint", role: "status", "aria-live": "polite" }, ""),
+            h("span", { class: "badge-demo" }, livePet.isLocal ? "Local browser listing" : "Demo listing"),
+            h("h2", { id: "waiting-pet-name" }, livePet.name),
+            h("p", { class: "hint", id: "waiting-pet-meta" }, `${formatAgeMonths(livePet.ageMonths)} · ${livePet.rescueName}`),
           ),
         ),
-        h("p", { id: "waiting-pet-rate" }, waitRateSentence(activePet.pWait100, Boolean(activePet.fairnessSlot))),
+        h("p", { id: "waiting-pet-rate" }, waitRateSentence(livePet.pWait100, Boolean(livePet.fairnessSlot))),
         h(
           "p",
           { id: "waiting-pet-goal" },
-          h("strong", {}, `30 days of care: ${formatMoney(activePet.goalCents)}. Funded so far: ${formatMoney(activePet.fundedCents)}.`),
+          h("strong", {}, `30 days of care: ${formatMoney(livePet.goalCents)}. Funded so far: ${formatMoney(livePet.fundedCents)}.`),
         ),
         h(
           "div",
@@ -2119,10 +2046,10 @@ export class App {
             class: "progress-track",
             id: "waiting-progress",
             role: "progressbar",
-            "aria-label": `30-day care funding for ${activePet.name}`,
-            "aria-valuenow": String(activePet.fundedCents),
+            "aria-label": `30-day care funding for ${livePet.name}`,
+            "aria-valuenow": String(livePet.fundedCents),
             "aria-valuemin": "0",
-            "aria-valuemax": String(activePet.goalCents),
+            "aria-valuemax": String(livePet.goalCents),
           },
           h("div", { class: "progress-fill", style: `width:${pctFunded}%` }),
         ),
@@ -2132,101 +2059,35 @@ export class App {
           h("summary", {}, "Why this pet?"),
           h("ul", {}, ...displayReasons.map((reason) => h("li", {}, reason))),
         ),
-        h(
-          "div",
-          { class: "actions" },
-          h(
-            "button",
-            {
-              type: "button",
-              class: "button button-quiet",
-              id: "next-waiting-pet",
-              onClick: () => {
-                if (this.waitingPets.length > 1) {
-                  // Single source of truth: the selected pet changes now, before any redraw.
-                  this.waitingPetIndex = (this.waitingPetIndex + 1) % this.waitingPets.length;
-                  this.requestCardRedraw(preview, { focusId: "next-waiting-pet", announcePet: true });
-                }
-              },
-            },
-            "Show me another pet",
-          ),
-        ),
       ),
     );
     waitingPanel.replaceChildren(...waitingNodes);
 
-    const existingForm = formHost.querySelector("#fundraising-form");
-    const mountedPetId = existingForm?.getAttribute("data-waiting-pet-id") ?? null;
-    const keepForm = Boolean(existingForm && activePet && mountedPetId === activePet.id);
-    if (!keepForm) {
+    const busyOrSettled =
+      Boolean(this.cardOutcome) ||
+      formHost.querySelector("#fundraising-form") !== null ||
+      formHost.querySelector("#fund-sending") !== null ||
+      formHost.querySelector("#fund-status") !== null ||
+      formHost.querySelector("#skip-confirmation") !== null;
+    if (!busyOrSettled) {
       clearMoneyWidgets();
       await mountFundraisingForm(formHost, {
-        waitingPet: activePet,
-        current: () => this.currentCardPublishFields(),
+        waitingPet: livePet,
+        snapshot: () => this.currentCardSnapshot(),
         onFunded: (update) => {
-          // Record which pet received how much, then ask the single draw path to redraw.
           const gifted = this.waitingPets.find((pet) => pet.id === update.waitingPetId);
           if (gifted) gifted.fundedCents = update.fundedCents;
           if (useStart && !update.held) this.fundedWaitingPetIds.add(update.waitingPetId);
-          this.lastGiftReceipt = { text: update.receiptText, cardPath: update.cardPath };
-          if (update.fundedCents >= update.goalCents) {
-            this.waitingPets = selectWaitingOrder(this.waitingPets);
-            this.waitingPetIndex = 0;
-          }
-          if (this.cardPreviewAlive(preview, gen)) this.requestCardRedraw(preview);
+          this.cardOutcome = { record: update.record, withGift: !update.held };
+          if (this.cardPreviewAlive(preview, gen)) void this.paintCard(preview);
         },
-        onSkip: (publishWithoutGift) => {
-          const pubBtn = h(
-            "button",
-            {
-              type: "button",
-              class: "button button-quiet",
-              id: "publish-free-card",
-              onClick: async () => {
-                pubBtn.setAttribute("disabled", "true");
-                const path = await publishWithoutGift();
-                const host = preview.querySelector("#skip-card-host") ?? skipHost;
-                if (path) {
-                  host.replaceChildren(
-                    h(
-                      "div",
-                      { class: "delta", id: "skip-confirmation", role: "status" },
-                      "Free share card saved (no donation recorded). ",
-                      h("a", { href: path, id: "free-share-link" }, "Open shared card"),
-                    ),
-                  );
-                } else {
-                  pubBtn.removeAttribute("disabled");
-                }
-              },
-            },
-            "Publish free share link (no gift)",
-          );
-          const host = preview.querySelector("#skip-card-host") ?? skipHost;
-          host.replaceChildren(
-            h(
-              "div",
-              { class: "delta", id: "skip-confirmation", role: "status" },
-              h("p", {}, "Skipped simulated gift. Your card is free to download above — nothing was charged and no gift was recorded."),
-              h("div", { class: "actions" }, pubBtn),
-            ),
-          );
+        onSkip: (update) => {
+          this.cardOutcome = { record: update.record, withGift: false };
+          if (this.cardPreviewAlive(preview, gen)) void this.paintCard(preview);
         },
       });
-      formHost.querySelector("#fundraising-form")?.setAttribute("data-waiting-pet-id", activePet.id);
+      formHost.querySelector("#fundraising-form")?.setAttribute("data-waiting-pet-id", livePet.id);
     }
-    if (!this.cardPreviewAlive(preview, gen)) return;
-    this.restoreGiftReceipt(formHost);
-    if (this.cardStateKey() !== stateKey) {
-      this.cardRedrawQueued = true;
-      return;
-    }
-    if (restore?.announcePet) {
-      const live = document.getElementById("waiting-pet-live");
-      if (live) live.textContent = `Now showing ${activePet.name}.`;
-    }
-    if (restore?.focusId) document.getElementById(restore.focusId)?.focus();
   }
 
   private portraitPage(): HTMLElement {
@@ -2483,7 +2344,7 @@ export class App {
         {},
         h("li", {}, "Add 2 to 6 pet photos (or sample photos) on /start. Lite ranks them on-device with gap labels."),
         h("li", {}, "Continue to /card. Download the portrait card for free on the left, and meet one waiting rescue pet on the right."),
-        h("li", {}, "Click Show me another pet or open Why this pet? to see plain-language reasons and the 1-in-5 human fairness rule."),
+        h("li", {}, "On /start, click Show me another pet to choose the waiting pet. On /card, open Why this pet? for the plain-language reasons and the 1-in-5 human fairness rule."),
         h("li", {}, "Try the simulated gift ($3 · 6 days / $5 · 10 days / $15 · a full month / Other) with test card 4242 4242 4242 4242, or click Skip and get my card."),
         h("li", {}, "Open the shared card /c/:id. It shows “[Pet] is helping feed [Rescue pet]” only when a gift was recorded, and never when skipped."),
       ),

@@ -54,7 +54,7 @@ a:hover { color: var(--forest); }
   justify-content: space-between;
   padding: 16px 20px;
   border-bottom: 1px solid var(--line);
-  background: rgba(243, 236, 223, 0.92);
+  background: #f3ecdf;
   position: sticky;
   top: 0;
   z-index: 2;

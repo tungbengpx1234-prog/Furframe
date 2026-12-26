@@ -1,6 +1,14 @@
+import {
+  DEMO_WAITING_PET_SPECS,
+  demoWaitingPets,
+  explainWaitingPet,
+  goalCentsForDaily,
+  type WaitingPet,
+} from "../shared/fundraising";
 import { heuristicFlags, parseWrite, WRITE_LIMIT, WRITE_WINDOW_MS, type WriteBody } from "../shared/ledger";
 
 const KEY = "furframe-browser-ledger";
+const LOCAL_PETS_KEY = "furframe-local-waiting-pets";
 
 export type BrowserRow = {
   id: string;
@@ -17,6 +25,7 @@ export type BrowserRow = {
   p30: number | null;
   waitBand: string;
   photoJpeg: string | null;
+  waitingPetId?: string | null;
 };
 
 export type ImpactBody = {
@@ -47,7 +56,52 @@ function storeRows(rows: BrowserRow[]) {
   localStorage.setItem(KEY, JSON.stringify(slim));
 }
 
-export function saveBrowserWrite(body: WriteBody, issuedAt: number): { ok: true; id: string; held: boolean; reasons: string[]; rescueName: string; path: string | null } | { ok: false; error: string } {
+export function loadLocalRescuePets(): WaitingPet[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_PETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as WaitingPet[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((p) => ({ ...p, isDemo: false, isLocal: true }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalRescuePet(pet: WaitingPet): WaitingPet[] {
+  const existing = loadLocalRescuePets().filter((p) => p.id !== pet.id);
+  const next = [{ ...pet, isDemo: false, isLocal: true }, ...existing];
+  localStorage.setItem(LOCAL_PETS_KEY, JSON.stringify(next));
+  return next;
+}
+
+export function localFundedByPet(): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const row of loadRows()) {
+    if (row.flagged || row.kind !== "donation" || !row.waitingPetId) continue;
+    map.set(row.waitingPetId, (map.get(row.waitingPetId) ?? 0) + (row.amountCents ?? 0));
+  }
+  return map;
+}
+
+export function saveBrowserWrite(
+  body: WriteBody,
+  issuedAt: number,
+):
+  | {
+      ok: true;
+      id: string;
+      held: boolean;
+      reasons: string[];
+      rescueName: string;
+      path: string | null;
+      waitingPetId: string | null;
+      amountCents: number | null;
+      goalCents: number | null;
+      fundedCents: number | null;
+      remainingCents: number | null;
+    }
+  | { ok: false; error: string } {
   const parsed = parseWrite(body);
   if (!parsed.ok) return parsed;
   const rows = loadRows();
@@ -56,11 +110,37 @@ export function saveBrowserWrite(body: WriteBody, issuedAt: number): { ok: true;
   if (rows.filter((row) => row.createdAt > since).length >= WRITE_LIMIT) {
     return { ok: false, error: "Too many saves from this browser. Wait a few minutes." };
   }
+
+  let effectiveAmount = parsed.value.amountCents;
+  let rescueName = parsed.value.rescueName;
+  let goalCents: number | null = null;
+  let fundedBefore = 0;
+
+  if (parsed.value.waitingPetId) {
+    const allKnown = [...demoWaitingPets(), ...loadLocalRescuePets()];
+    const pet = allKnown.find((p) => p.id === parsed.value.waitingPetId);
+    if (pet) {
+      rescueName = pet.rescueName;
+      goalCents = pet.goalCents || goalCentsForDaily(pet.dailyCostCents);
+      fundedBefore = localFundedByPet().get(pet.id) ?? 0;
+      if (parsed.value.kind === "donation") {
+        const remaining = Math.max(0, goalCents - fundedBefore);
+        if (remaining <= 0) {
+          return { ok: false, error: "This pet's 30-day care goal is already funded. Choose another waiting pet." };
+        }
+        effectiveAmount = Math.min(parsed.value.amountCents ?? 0, remaining);
+      }
+    } else if (parsed.value.kind === "donation") {
+      return { ok: false, error: "That waiting pet was not found." };
+    }
+  }
+
   const duplicate = rows.some(
     (row) =>
       row.kind === parsed.value.kind &&
       row.petName === parsed.value.petName &&
-      (row.amountCents ?? -1) === (parsed.value.amountCents ?? -1) &&
+      (row.waitingPetId ?? "") === (parsed.value.waitingPetId ?? "") &&
+      (row.amountCents ?? -1) === (effectiveAmount ?? -1) &&
       row.createdAt > since,
   );
   const flags = heuristicFlags({
@@ -74,8 +154,8 @@ export function saveBrowserWrite(body: WriteBody, issuedAt: number): { ok: true;
     id,
     kind: parsed.value.kind,
     createdAt: now,
-    amountCents: parsed.value.amountCents,
-    rescueName: parsed.value.rescueName,
+    amountCents: effectiveAmount,
+    rescueName,
     petName: parsed.value.petName,
     displayName: parsed.value.displayName,
     story: parsed.value.story,
@@ -85,24 +165,42 @@ export function saveBrowserWrite(body: WriteBody, issuedAt: number): { ok: true;
     p30: parsed.value.p30,
     waitBand: parsed.value.waitBand,
     photoJpeg: parsed.value.photoJpeg,
+    waitingPetId: parsed.value.waitingPetId,
   });
   try {
     storeRows(rows);
   } catch {
     return { ok: false, error: "This browser could not store the simulated record." };
   }
+  const fundedAfter =
+    goalCents !== null && parsed.value.kind === "donation" && !flags.flagged
+      ? fundedBefore + (effectiveAmount ?? 0)
+      : fundedBefore;
   return {
     ok: true,
     id,
     held: flags.flagged,
     reasons: flags.reasons,
-    rescueName: parsed.value.rescueName,
+    rescueName,
     path: parsed.value.kind === "card" ? `/c/${id}` : null,
+    waitingPetId: parsed.value.waitingPetId,
+    amountCents: effectiveAmount,
+    goalCents,
+    fundedCents: goalCents !== null ? fundedAfter : null,
+    remainingCents: goalCents !== null ? Math.max(0, goalCents - fundedAfter) : null,
   };
 }
 
 export function localCard(id: string): BrowserRow | null {
   return loadRows().find((row) => row.id === id && row.kind === "card") ?? null;
+}
+
+export function localWaitingPetById(id: string): WaitingPet | null {
+  const funded = localFundedByPet();
+  const all = [...demoWaitingPets(), ...loadLocalRescuePets()];
+  const pet = all.find((p) => p.id === id);
+  if (!pet) return null;
+  return { ...pet, fundedCents: funded.get(pet.id) ?? 0 };
 }
 
 export function localImpact(): ImpactBody {
@@ -154,5 +252,44 @@ export async function loadImpact(): Promise<ImpactBody> {
     return { ...data, simulated: true, local: false };
   } catch {
     return localImpact();
+  }
+}
+
+export async function loadWaitingPets(): Promise<{ pets: WaitingPet[]; local: boolean; error?: string }> {
+  const localPets = loadLocalRescuePets();
+  const localFunded = localFundedByPet();
+  const specById = new Map(DEMO_WAITING_PET_SPECS.map((s) => [s.id, s]));
+
+  try {
+    const response = await fetch("/api/waiting-pets");
+    if (!response.ok) throw new Error(`Could not load waiting pets (HTTP ${response.status}).`);
+    const data = (await response.json()) as { pets?: WaitingPet[] };
+    if (!Array.isArray(data.pets)) throw new Error("Invalid waiting pets response.");
+    const serverPets: WaitingPet[] = data.pets.map((p) => {
+      const spec = specById.get(p.id);
+      return {
+        ...p,
+        reasons: spec ? explainWaitingPet(spec.listing, false) : p.reasons ?? [],
+      };
+    });
+    const mergedLocal = localPets.map((p) => ({
+      ...p,
+      fundedCents: localFunded.get(p.id) ?? p.fundedCents ?? 0,
+    }));
+    return { pets: [...serverPets, ...mergedLocal], local: false };
+  } catch (err) {
+    const fallback = demoWaitingPets().map((p) => ({
+      ...p,
+      fundedCents: localFunded.get(p.id) ?? 0,
+    }));
+    const mergedLocal = localPets.map((p) => ({
+      ...p,
+      fundedCents: localFunded.get(p.id) ?? p.fundedCents ?? 0,
+    }));
+    return {
+      pets: [...fallback, ...mergedLocal],
+      local: true,
+      error: err instanceof Error ? err.message : "Network error while loading waiting pets.",
+    };
   }
 }

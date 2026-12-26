@@ -21,6 +21,7 @@ export type WriteBody = {
   p30?: unknown;
   waitBand?: unknown;
   photoJpeg?: unknown;
+  waitingPetId?: unknown;
   turnstileToken?: unknown;
   formToken?: unknown;
   honeypot?: unknown;
@@ -40,6 +41,7 @@ export type CleanWrite = {
   p30: number | null;
   waitBand: string;
   photoJpeg: string | null;
+  waitingPetId: string | null;
   turnstileToken: string;
   formToken: string;
   honeypot: string;
@@ -73,6 +75,9 @@ export function parseWrite(body: WriteBody): { ok: true; value: CleanWrite } | {
   const turnstileToken = text(body.turnstileToken, 2048);
   const formToken = text(body.formToken, 80);
   if (!turnstileToken || !formToken) return { ok: false, error: "The bot check did not finish. Wait for it and try again." };
+
+  const rawWaitingId = text(body.waitingPetId, 60);
+  const waitingPetId = rawWaitingId && /^[a-z0-9_-]+$/i.test(rawWaitingId) ? rawWaitingId : null;
 
   let amountCents: number | null = null;
   let cadence: "monthly" | "once" | null = null;
@@ -128,6 +133,7 @@ export function parseWrite(body: WriteBody): { ok: true; value: CleanWrite } | {
       p30,
       waitBand,
       photoJpeg,
+      waitingPetId,
       turnstileToken,
       formToken,
       honeypot: typeof body.honeypot === "string" ? body.honeypot : "",

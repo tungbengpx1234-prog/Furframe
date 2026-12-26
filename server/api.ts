@@ -53,8 +53,72 @@ export async function handleApi(request: Request): Promise<Response> {
   }
 }
 
+type WaitingPetRow = {
+  id: string;
+  name: string;
+  species: unknown;
+  age_months: unknown;
+  rescue_id: string;
+  rescue_name: string;
+  photo_url: string;
+  daily_cost_cents: unknown;
+  goal_cents: unknown;
+  p_wait_100: unknown;
+  is_demo: unknown;
+};
+
+async function fundedCentsFor(q: Query, petId: string): Promise<number> {
+  const rows = await q<{ funded_cents: unknown }>(
+    `select coalesce(sum(amount_cents), 0) as funded_cents
+     from ledger where flagged = 0 and kind = 'donation' and waiting_pet_id = $1`,
+    [petId],
+  );
+  return num(rows[0]?.funded_cents);
+}
+
+async function waitingPets(q: Query): Promise<Response> {
+  const pets = await q<WaitingPetRow>(
+    `select id, name, species, age_months, rescue_id, rescue_name, photo_url,
+            daily_cost_cents, goal_cents, p_wait_100, is_demo
+     from waiting_pets order by id asc`,
+  );
+  const fundedRows = await q<{ waiting_pet_id: string; funded_cents: unknown }>(
+    `select waiting_pet_id, coalesce(sum(amount_cents), 0) as funded_cents
+     from ledger
+     where flagged = 0 and kind = 'donation' and waiting_pet_id is not null
+     group by waiting_pet_id`,
+  );
+  const fundedMap = new Map<string, number>();
+  for (const row of fundedRows) fundedMap.set(row.waiting_pet_id, num(row.funded_cents));
+  return json({
+    simulated: true,
+    pets: pets.map((p) => {
+      const dailyCostCents = num(p.daily_cost_cents);
+      const goalCents = num(p.goal_cents) || dailyCostCents * 30;
+      const fundedCents = fundedMap.get(p.id) ?? 0;
+      return {
+        id: p.id,
+        name: p.name,
+        species: num(p.species) === 2 ? 2 : 1,
+        ageMonths: num(p.age_months),
+        rescueId: p.rescue_id,
+        rescueName: p.rescue_name,
+        photoUrl: p.photo_url,
+        dailyCostCents,
+        goalCents,
+        fundedCents,
+        remainingCents: Math.max(0, goalCents - fundedCents),
+        pWait100: num(p.p_wait_100),
+        isDemo: num(p.is_demo) !== 0,
+      };
+    }),
+  });
+}
+
 async function route(request: Request, url: URL, q: Query): Promise<Response> {
   if (url.pathname === "/api/impact" && request.method === "GET") return impact(q);
+  if (url.pathname === "/api/waiting-pets" && request.method === "GET") return waitingPets(q);
+
   const cardMatch = url.pathname.match(/^\/api\/cards\/([A-Za-z0-9-]{8,80})$/);
   if (cardMatch && request.method === "GET") {
     const rows = await q<{
@@ -66,15 +130,40 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
       wait_band: string;
       photo_jpeg: string;
       rescue_name: string;
+      waiting_pet_id: string | null;
       created_at: string;
     }>(
-      `select id, pet_name, story, appeal, p30, wait_band, photo_jpeg, rescue_name, created_at
+      `select id, pet_name, story, appeal, p30, wait_band, photo_jpeg, rescue_name, waiting_pet_id, created_at
        from ledger where id = $1 and kind = 'card'`,
       [cardMatch[1]],
     );
     const row = rows[0];
     if (!row) return json({ error: "That card was not found." }, 404);
-    return json({ ...row, simulated: true });
+    let waitingPet: Record<string, unknown> | null = null;
+    if (row.waiting_pet_id) {
+      const petRows = await q<WaitingPetRow>(
+        `select id, name, species, age_months, rescue_id, rescue_name, photo_url,
+                daily_cost_cents, goal_cents, p_wait_100, is_demo
+         from waiting_pets where id = $1`,
+        [row.waiting_pet_id],
+      );
+      const pet = petRows[0];
+      if (pet) {
+        const goalCents = num(pet.goal_cents) || num(pet.daily_cost_cents) * 30;
+        const fundedCents = await fundedCentsFor(q, pet.id);
+        waitingPet = {
+          id: pet.id,
+          name: pet.name,
+          rescue_name: pet.rescue_name,
+          photo_url: pet.photo_url,
+          daily_cost_cents: num(pet.daily_cost_cents),
+          goal_cents: goalCents,
+          funded_cents: fundedCents,
+          remaining_cents: Math.max(0, goalCents - fundedCents),
+        };
+      }
+    }
+    return json({ ...row, waiting_pet: waitingPet, simulated: true });
   }
   if (request.method === "GET" && url.pathname === "/api/form-token") {
     if (!allowsWrite(request.headers)) return json({ error: "Cross-site request blocked." }, 403);
@@ -127,11 +216,59 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
   if (!tokenRow || num(tokenRow.used) !== 0 || tokenRow.ip_hash !== ipHash) {
     return json({ error: "Open the form again, then submit." }, 400);
   }
+
+  // Server looks up the pet and 30-day goal by id. Client remaining/goal amounts are ignored.
+  let rescueId = parsed.value.rescueId;
+  let rescueName = parsed.value.rescueName;
+  let effectiveAmountCents = parsed.value.amountCents;
+  let waitingPetId = parsed.value.waitingPetId;
+  let goalCents: number | null = null;
+  let fundedBefore = 0;
+
+  if (waitingPetId) {
+    const petRows = await q<WaitingPetRow>(
+      `select id, name, species, age_months, rescue_id, rescue_name, photo_url,
+              daily_cost_cents, goal_cents, p_wait_100, is_demo
+       from waiting_pets where id = $1`,
+      [waitingPetId],
+    );
+    const pet = petRows[0];
+    if (!pet) {
+      if (parsed.value.kind === "donation") {
+        return json({ error: "That waiting pet was not found." }, 404);
+      }
+      waitingPetId = null;
+    } else {
+      rescueId = pet.rescue_id as typeof rescueId;
+      rescueName = pet.rescue_name;
+      goalCents = num(pet.goal_cents) || num(pet.daily_cost_cents) * 30;
+      fundedBefore = await fundedCentsFor(q, pet.id);
+      if (parsed.value.kind === "donation") {
+        const remaining = Math.max(0, goalCents - fundedBefore);
+        if (remaining <= 0) {
+          return json(
+            {
+              ok: false,
+              error: "This pet's 30-day care goal is already funded. Choose another waiting pet.",
+              goalCents,
+              fundedCents: fundedBefore,
+              remainingCents: 0,
+            },
+            409,
+          );
+        }
+        effectiveAmountCents = Math.min(parsed.value.amountCents ?? 0, remaining);
+      }
+    }
+  }
+
   const duplicates = await q<{ id: string }>(
     `select id from ledger
-     where ip_hash = $1 and kind = $2 and pet_name = $3 and coalesce(amount_cents, -1) = $4
-       and created_at > $5 limit 1`,
-    [ipHash, parsed.value.kind, parsed.value.petName, parsed.value.amountCents ?? -1, new Date(since).toISOString()],
+     where ip_hash = $1 and kind = $2 and pet_name = $3
+       and coalesce(waiting_pet_id, '') = $4
+       and coalesce(amount_cents, -1) = $5
+       and created_at > $6 limit 1`,
+    [ipHash, parsed.value.kind, parsed.value.petName, waitingPetId ?? "", effectiveAmountCents ?? -1, new Date(since).toISOString()],
   );
   const flags = heuristicFlags({
     honeypot: parsed.value.honeypot,
@@ -145,17 +282,17 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
     await q(
       `insert into ledger (
         id, kind, created_at, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
-        pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg
-      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+        pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg, waiting_pet_id
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
       [
         id,
         parsed.value.kind,
         new Date(now).toISOString(),
         ipHash,
-        parsed.value.amountCents,
+        effectiveAmountCents,
         parsed.value.cadence,
-        parsed.value.rescueId,
-        parsed.value.rescueName,
+        rescueId,
+        rescueName,
         parsed.value.petName,
         parsed.value.displayName,
         parsed.value.story,
@@ -165,6 +302,7 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
         parsed.value.p30,
         parsed.value.waitBand,
         parsed.value.photoJpeg,
+        waitingPetId,
       ],
     );
     await q(`update form_tokens set used = 1 where id = $1`, [parsed.value.formToken]);
@@ -175,13 +313,22 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
     await q("rollback");
     throw error;
   }
+  const fundedAfter =
+    goalCents !== null && parsed.value.kind === "donation" && !flags.flagged
+      ? fundedBefore + (effectiveAmountCents ?? 0)
+      : fundedBefore;
   return json({
     ok: true,
     id,
     simulated: true,
     held: flags.flagged,
     reasons: flags.reasons,
-    rescueName: parsed.value.rescueName,
+    rescueName,
+    amountCents: effectiveAmountCents,
+    waitingPetId,
+    goalCents,
+    fundedCents: goalCents !== null ? fundedAfter : null,
+    remainingCents: goalCents !== null ? Math.max(0, goalCents - fundedAfter) : null,
     path: parsed.value.kind === "card" ? `/c/${id}` : null,
   });
 }

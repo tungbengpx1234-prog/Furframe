@@ -121,6 +121,11 @@ Public Wikimedia files only. None are from the competition set.
 | `public/samples/spaniel.jpg` | Lokal Profil. [CC BY 2.5](https://commons.wikimedia.org/wiki/File:Welsh_Springer_Spaniel.jpg). Resized. |
 | `public/samples/cat.jpg` | Alvesgaspar. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:Cat_November_2010-1a.jpg). Resized. |
 | `public/samples/eiffel.jpg` | Benh LIEU SONG. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:Tour_Eiffel_Wikimedia_Commons.jpg). Resized. |
+| `public/samples/puppy.jpg` | Richard Bartz. [CC BY-SA 2.5](https://commons.wikimedia.org/wiki/File:Keeshond_Siberian_Husky_crossbreed_puppy.jpg). Resized. |
+| `public/samples/kitten.jpg` | André Karwath. [CC BY-SA 2.5](https://commons.wikimedia.org/wiki/File:Six_weeks_old_cat_(aka).jpg). Resized. |
+| `public/samples/calico.jpg` | Terragio67. [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Calico_cat,_-_Assisi,_Italy.jpg). Resized. |
+| `public/samples/tabby-blue.jpg` | AdinaVoicu. [CC0](https://commons.wikimedia.org/wiki/File:Tabby_cat_with_blue_eyes-3336579.jpg). Resized. |
+| `public/samples/mixed-dog.jpg` | André Karwath. [CC BY-SA 2.5](https://commons.wikimedia.org/wiki/File:Young_mixed-breed_dog_(aka).jpg). Resized. |
 
 ## Submission files
 

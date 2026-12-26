@@ -1,6 +1,7 @@
 import { heuristicFlags, parseWrite, WRITE_LIMIT, WRITE_WINDOW_MS, type WriteBody } from "../shared/ledger";
 import { allowsWrite } from "../shared/origin";
 import { verifyTurnstile } from "../shared/turnstile";
+import { demoWaitingPets } from "../shared/fundraising";
 
 export interface Env {
   DB: D1Database;
@@ -11,40 +12,75 @@ export interface Env {
 
 let migrated: Promise<void> | null = null;
 
-function migrate(env: Env): Promise<void> {
-  migrated ??= env.DB.batch([
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS ledger (
-      id TEXT PRIMARY KEY,
-      kind TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      ip_hash TEXT NOT NULL,
-      amount_cents INTEGER,
-      cadence TEXT,
-      rescue_id TEXT,
-      rescue_name TEXT,
-      pet_name TEXT,
-      display_name TEXT,
-      story TEXT,
-      flagged INTEGER NOT NULL DEFAULT 0,
-      flag_reasons TEXT,
-      appeal REAL,
-      p30 REAL,
-      wait_band TEXT,
-      photo_jpeg TEXT
-    )`),
-    env.DB.prepare(`CREATE INDEX IF NOT EXISTS ledger_flagged ON ledger (flagged, kind)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS rate_hits (
-      ip_hash TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )`),
-    env.DB.prepare(`CREATE INDEX IF NOT EXISTS rate_ip ON rate_hits (ip_hash, created_at)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS form_tokens (
-      id TEXT PRIMARY KEY,
-      issued_at INTEGER NOT NULL,
-      ip_hash TEXT NOT NULL,
-      used INTEGER NOT NULL DEFAULT 0
-    )`),
-  ]).then(() => undefined);
+async function migrate(env: Env): Promise<void> {
+  if (!migrated) {
+    migrated = (async () => {
+      await env.DB.batch([
+        env.DB.prepare(`CREATE TABLE IF NOT EXISTS ledger (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          ip_hash TEXT NOT NULL,
+          amount_cents INTEGER,
+          cadence TEXT,
+          rescue_id TEXT,
+          rescue_name TEXT,
+          pet_name TEXT,
+          display_name TEXT,
+          story TEXT,
+          flagged INTEGER NOT NULL DEFAULT 0,
+          flag_reasons TEXT,
+          appeal REAL,
+          p30 REAL,
+          wait_band TEXT,
+          photo_jpeg TEXT,
+          waiting_pet_id TEXT
+        )`),
+        env.DB.prepare(`CREATE INDEX IF NOT EXISTS ledger_flagged ON ledger (flagged, kind)`),
+        env.DB.prepare(`CREATE TABLE IF NOT EXISTS rate_hits (
+          ip_hash TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        )`),
+        env.DB.prepare(`CREATE INDEX IF NOT EXISTS rate_ip ON rate_hits (ip_hash, created_at)`),
+        env.DB.prepare(`CREATE TABLE IF NOT EXISTS form_tokens (
+          id TEXT PRIMARY KEY,
+          issued_at INTEGER NOT NULL,
+          ip_hash TEXT NOT NULL,
+          used INTEGER NOT NULL DEFAULT 0
+        )`),
+        env.DB.prepare(`CREATE TABLE IF NOT EXISTS waiting_pets (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          species INTEGER NOT NULL,
+          age_months INTEGER NOT NULL,
+          rescue_id TEXT NOT NULL,
+          rescue_name TEXT NOT NULL,
+          photo_url TEXT NOT NULL,
+          daily_cost_cents INTEGER NOT NULL,
+          goal_cents INTEGER NOT NULL,
+          p_wait_100 REAL NOT NULL DEFAULT 0,
+          is_demo INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        )`),
+      ]);
+      try {
+        await env.DB.prepare(`ALTER TABLE ledger ADD COLUMN waiting_pet_id TEXT`).run();
+      } catch {
+        /* column already exists on databases created after migration 002 */
+      }
+      await env.DB.prepare(`CREATE INDEX IF NOT EXISTS ledger_waiting_pet ON ledger (waiting_pet_id, flagged, kind)`).run();
+      const seedStmts = demoWaitingPets().map((p) =>
+        env.DB.prepare(
+          `INSERT INTO waiting_pets (
+            id, name, species, age_months, rescue_id, rescue_name, photo_url,
+            daily_cost_cents, goal_cents, p_wait_100, is_demo, created_at
+          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 1, '2026-12-26T00:00:00.000Z')
+          ON CONFLICT (id) DO NOTHING`,
+        ).bind(p.id, p.name, p.species, p.ageMonths, p.rescueId, p.rescueName, p.photoUrl, p.dailyCostCents, p.goalCents),
+      );
+      await env.DB.batch(seedStmts);
+    })();
+  }
   return migrated;
 }
 
@@ -69,6 +105,67 @@ async function hashIp(ip: string): Promise<string> {
 
 function sameOrigin(request: Request): boolean {
   return allowsWrite(request.headers);
+}
+
+type WaitingPetDbRow = {
+  id: string;
+  name: string;
+  species: number;
+  age_months: number;
+  rescue_id: string;
+  rescue_name: string;
+  photo_url: string;
+  daily_cost_cents: number;
+  goal_cents: number;
+  p_wait_100: number;
+  is_demo: number;
+};
+
+async function fundedCentsFor(env: Env, petId: string): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(SUM(amount_cents), 0) AS funded_cents
+     FROM ledger WHERE flagged = 0 AND kind = 'donation' AND waiting_pet_id = ?1`,
+  )
+    .bind(petId)
+    .first<{ funded_cents: number }>();
+  return row?.funded_cents ?? 0;
+}
+
+async function waitingPets(env: Env): Promise<Response> {
+  const pets = await env.DB.prepare(
+    `SELECT id, name, species, age_months, rescue_id, rescue_name, photo_url,
+            daily_cost_cents, goal_cents, p_wait_100, is_demo
+     FROM waiting_pets ORDER BY id ASC`,
+  ).all<WaitingPetDbRow>();
+  const fundedRows = await env.DB.prepare(
+    `SELECT waiting_pet_id, COALESCE(SUM(amount_cents), 0) AS funded_cents
+     FROM ledger WHERE flagged = 0 AND kind = 'donation' AND waiting_pet_id IS NOT NULL
+     GROUP BY waiting_pet_id`,
+  ).all<{ waiting_pet_id: string; funded_cents: number }>();
+  const fundedMap = new Map<string, number>();
+  for (const row of fundedRows.results ?? []) fundedMap.set(row.waiting_pet_id, row.funded_cents);
+  return json({
+    simulated: true,
+    pets: (pets.results ?? []).map((p) => {
+      const goalCents = p.goal_cents || p.daily_cost_cents * 30;
+      const fundedCents = fundedMap.get(p.id) ?? 0;
+      return {
+        id: p.id,
+        name: p.name,
+        species: p.species === 2 ? 2 : 1,
+        ageMonths: p.age_months,
+        rescueId: p.rescue_id,
+        rescueName: p.rescue_name,
+        photoUrl: p.photo_url,
+        dailyCostCents: p.daily_cost_cents,
+        goalCents,
+        fundedCents,
+        remainingCents: Math.max(0, goalCents - fundedCents),
+        pWait100: p.p_wait_100,
+        isDemo: p.is_demo !== 0,
+      };
+    }),
+  });
 }
 
 async function impact(env: Env): Promise<Response> {
@@ -161,11 +258,12 @@ export default {
       });
     }
     if (url.pathname === "/api/impact" && request.method === "GET") return impact(env);
+    if (url.pathname === "/api/waiting-pets" && request.method === "GET") return waitingPets(env);
 
     const cardMatch = url.pathname.match(/^\/api\/cards\/([A-Za-z0-9-]{8,80})$/);
     if (cardMatch && request.method === "GET") {
       const row = await env.DB.prepare(
-        `SELECT id, pet_name, story, appeal, p30, wait_band, photo_jpeg, rescue_name, created_at
+        `SELECT id, pet_name, story, appeal, p30, wait_band, photo_jpeg, rescue_name, waiting_pet_id, created_at
          FROM ledger WHERE id = ?1 AND kind = 'card'`,
       )
         .bind(cardMatch[1])
@@ -178,10 +276,35 @@ export default {
           wait_band: string;
           photo_jpeg: string;
           rescue_name: string;
+          waiting_pet_id: string | null;
           created_at: string;
         }>();
       if (!row) return json({ error: "That card was not found." }, 404);
-      return json({ ...row, simulated: true });
+      let waitingPet: Record<string, unknown> | null = null;
+      if (row.waiting_pet_id) {
+        const pet = await env.DB.prepare(
+          `SELECT id, name, species, age_months, rescue_id, rescue_name, photo_url,
+                  daily_cost_cents, goal_cents, p_wait_100, is_demo
+           FROM waiting_pets WHERE id = ?1`,
+        )
+          .bind(row.waiting_pet_id)
+          .first<WaitingPetDbRow>();
+        if (pet) {
+          const goalCents = pet.goal_cents || pet.daily_cost_cents * 30;
+          const fundedCents = await fundedCentsFor(env, pet.id);
+          waitingPet = {
+            id: pet.id,
+            name: pet.name,
+            rescue_name: pet.rescue_name,
+            photo_url: pet.photo_url,
+            daily_cost_cents: pet.daily_cost_cents,
+            goal_cents: goalCents,
+            funded_cents: fundedCents,
+            remaining_cents: Math.max(0, goalCents - fundedCents),
+          };
+        }
+      }
+      return json({ ...row, waiting_pet: waitingPet, simulated: true });
     }
 
     if (request.method === "GET" && url.pathname === "/api/form-token") {
@@ -241,12 +364,56 @@ export default {
     const human = await verifyTurnstile(secret, parsed.value.turnstileToken, ip);
     if (!human) return json({ error: "The bot check failed. Refresh the form and try again." }, 400);
 
+    let rescueId = parsed.value.rescueId;
+    let rescueName = parsed.value.rescueName;
+    let effectiveAmountCents = parsed.value.amountCents;
+    let waitingPetId = parsed.value.waitingPetId;
+    let goalCents: number | null = null;
+    let fundedBefore = 0;
+
+    if (waitingPetId) {
+      const pet = await env.DB.prepare(
+        `SELECT id, name, species, age_months, rescue_id, rescue_name, photo_url,
+                daily_cost_cents, goal_cents, p_wait_100, is_demo
+         FROM waiting_pets WHERE id = ?1`,
+      )
+        .bind(waitingPetId)
+        .first<WaitingPetDbRow>();
+      if (!pet) {
+        if (parsed.value.kind === "donation") return json({ error: "That waiting pet was not found." }, 404);
+        waitingPetId = null;
+      } else {
+        rescueId = pet.rescue_id as typeof rescueId;
+        rescueName = pet.rescue_name;
+        goalCents = pet.goal_cents || pet.daily_cost_cents * 30;
+        fundedBefore = await fundedCentsFor(env, pet.id);
+        if (parsed.value.kind === "donation") {
+          const remaining = Math.max(0, goalCents - fundedBefore);
+          if (remaining <= 0) {
+            return json(
+              {
+                ok: false,
+                error: "This pet's 30-day care goal is already funded. Choose another waiting pet.",
+                goalCents,
+                fundedCents: fundedBefore,
+                remainingCents: 0,
+              },
+              409,
+            );
+          }
+          effectiveAmountCents = Math.min(parsed.value.amountCents ?? 0, remaining);
+        }
+      }
+    }
+
     const duplicate = await env.DB.prepare(
       `SELECT id FROM ledger
-       WHERE ip_hash = ?1 AND kind = ?2 AND pet_name = ?3 AND IFNULL(amount_cents, -1) = ?4
-         AND created_at > ?5 LIMIT 1`,
+       WHERE ip_hash = ?1 AND kind = ?2 AND pet_name = ?3
+         AND IFNULL(waiting_pet_id, '') = ?4
+         AND IFNULL(amount_cents, -1) = ?5
+         AND created_at > ?6 LIMIT 1`,
     )
-      .bind(ipHash, parsed.value.kind, parsed.value.petName, parsed.value.amountCents ?? -1, new Date(since).toISOString())
+      .bind(ipHash, parsed.value.kind, parsed.value.petName, waitingPetId ?? "", effectiveAmountCents ?? -1, new Date(since).toISOString())
       .first<{ id: string }>();
 
     const flags = heuristicFlags({
@@ -261,17 +428,17 @@ export default {
       env.DB.prepare(
         `INSERT INTO ledger (
           id, kind, created_at, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
-          pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)`,
+          pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg, waiting_pet_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)`,
       ).bind(
         id,
         parsed.value.kind,
         new Date(now).toISOString(),
         ipHash,
-        parsed.value.amountCents,
+        effectiveAmountCents,
         parsed.value.cadence,
-        parsed.value.rescueId,
-        parsed.value.rescueName,
+        rescueId,
+        rescueName,
         parsed.value.petName,
         parsed.value.displayName,
         parsed.value.story,
@@ -281,19 +448,29 @@ export default {
         parsed.value.p30,
         parsed.value.waitBand,
         parsed.value.photoJpeg,
+        waitingPetId,
       ),
       env.DB.prepare(`UPDATE form_tokens SET used = 1 WHERE id = ?1`).bind(parsed.value.formToken),
       env.DB.prepare(`INSERT INTO rate_hits (ip_hash, created_at) VALUES (?1, ?2)`).bind(ipHash, now),
       env.DB.prepare(`DELETE FROM rate_hits WHERE created_at < ?1`).bind(now - 60 * 60 * 1000),
     ]);
 
+    const fundedAfter =
+      goalCents !== null && parsed.value.kind === "donation" && !flags.flagged
+        ? fundedBefore + (effectiveAmountCents ?? 0)
+        : fundedBefore;
     return json({
       ok: true,
       id,
       simulated: true,
       held: flags.flagged,
       reasons: flags.reasons,
-      rescueName: parsed.value.rescueName,
+      rescueName,
+      amountCents: effectiveAmountCents,
+      waitingPetId,
+      goalCents,
+      fundedCents: goalCents !== null ? fundedAfter : null,
+      remainingCents: goalCents !== null ? Math.max(0, goalCents - fundedAfter) : null,
       path: parsed.value.kind === "card" ? `/c/${id}` : null,
     });
   },

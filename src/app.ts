@@ -1,4 +1,16 @@
-import { COLORS, DEFAULT_STATE, STATES, breedsFor, defaultBreed } from "../shared/codes";
+import { COLORS, DEFAULT_STATE, RESCUES, STATES, breedsFor, defaultBreed, rescueName, type RescueId } from "../shared/codes";
+import {
+  FAIRNESS_RULE_COPY,
+  demoSpecById,
+  explainWaitingPet,
+  formatAgeMonths,
+  formatMoney,
+  goalCentsForDaily,
+  photoGapLabel,
+  selectWaitingOrder,
+  waitRateInTen,
+  type WaitingPet,
+} from "../shared/fundraising";
 import { descWords, nonLatinNote } from "../shared/text";
 import {
   CLASS_LABELS,
@@ -22,8 +34,14 @@ import {
   type Outlook,
   type PhotoRead,
 } from "./ml/engine";
-import { loadImpact as loadImpactData, localCard } from "./browser-ledger";
-import { clearMoneyWidgets, mountMoneyForm } from "./money";
+import {
+  loadImpact as loadImpactData,
+  loadWaitingPets,
+  localCard,
+  localWaitingPetById,
+  saveLocalRescuePet,
+} from "./browser-ledger";
+import { clearMoneyWidgets, mountFundraisingForm, mountMoneyForm } from "./money";
 import { adoptionCardLabel, adoptionCardLines, drawAdoptionCard, drawEnhanced, drawPoster, type AdoptionCardText } from "./render";
 import { CREDITS, SAMPLES, type Sample } from "./samples";
 
@@ -74,6 +92,7 @@ type Photo = {
   tensor: Float32Array;
 };
 
+type StartPhoto = Photo & { lite?: PhotoRead };
 type PhotoScore = { id: string; lite: PhotoRead; pro?: PhotoRead };
 
 type WhatIfRow = { title: string; detail: string; p30: number; delta: number };
@@ -96,11 +115,11 @@ type Result = {
 
 const LINKS: [string, string][] = [
   ["/", "Home"],
-  ["/coach", "Coach"],
+  ["/start", "Start"],
   ["/card", "Card"],
-  ["/portrait", "Portrait pack"],
+  ["/rescue", "Rescue"],
+  ["/coach", "Coach"],
   ["/impact", "Impact"],
-  ["/how-it-works", "How it works"],
   ["/judges", "Judges"],
 ];
 
@@ -149,6 +168,23 @@ export class App {
   private scoredPhotos: string | null = null;
   /** Error from loading a sample, shown on whichever page is open. */
   sampleError = "";
+  /** Fundraising flow uses /start photos; coach flow keeps the original listing coach. */
+  flowMode: "fundraising" | "coach" = "coach";
+  startPhotos: StartPhoto[] = [];
+  startSelectedId: string | null = null;
+  startPetName = "";
+  startBusy = false;
+  startStatus = "Add 2 to 6 photos of your pet, or try sample photos. Scoring runs on this device.";
+  startError = "";
+  /** Generation for in-flight start-photo scoring so a mid-flight photo change cannot attach a stale Lite score. */
+  private startScoreGen = 0;
+  waitingPets: WaitingPet[] = [];
+  waitingPetsLoaded = false;
+  waitingPetsError = "";
+  waitingPetIndex = 0;
+  rescueStatus = "";
+  rescueBusy = false;
+  demoScoresReady = false;
 
   constructor(private root: HTMLElement) {
     try {
@@ -191,6 +227,7 @@ export class App {
       heading.focus();
     }
     if (path === "/coach") this.paintPhotos();
+    if (path === "/start") this.paintStartPhotos();
   }
 
   private shell(path: string, page: HTMLElement): HTMLElement {
@@ -205,7 +242,7 @@ export class App {
       "div",
       { class: "frame" },
       h("a", { class: "skip", href: "#main" }, "Skip to content"),
-      h("div", { class: "demo-bar" }, "Simulated demo. Sponsorship and the Portrait Pack do not move real money."),
+      h("div", { class: "demo-bar" }, "Simulated demo. Care gifts and the Portrait Pack do not move real money."),
       h(
         "p",
         { id: "app-status", class: this.sampleError ? "status warning" : "status", role: "status", "aria-live": "polite", tabindex: "-1" },
@@ -229,6 +266,8 @@ export class App {
 
   private page(path: string): HTMLElement {
     if (path === "/") return this.home();
+    if (path === "/start") return this.startPage();
+    if (path === "/rescue") return this.rescuePage();
     if (path === "/coach") return this.coach();
     if (path === "/card") return this.cardPage();
     if (path === "/portrait") return this.portraitPage();
@@ -244,33 +283,570 @@ export class App {
     return h(
       "section",
       { class: "hero" },
-      h("p", { class: "kicker" }, "PetFinder.my AI Fur Good"),
-      h("h1", {}, "See whether a shelter photo will hold attention, before you publish it."),
+      h("p", { class: "kicker" }, "PetFinder.my AI Fur Good · Simulated demo"),
+      h("h1", {}, "Turn your pet's best photo into a month of care for a pet still waiting."),
       h(
         "p",
         { class: "lede" },
-        "Upload a pet photo and a few listing fields. FurFrame scores appeal, twelve composition flags, and the chance of adoption within 30 days. The models run in this browser.",
+        "Add a few photos. FurFrame picks the strongest one on your device, makes a card, and introduces you to a rescue animal likely to wait.",
       ),
       h(
         "div",
         { class: "actions" },
-        h("button", { class: "button", type: "button", onClick: () => void this.openSample("labrador") }, "Try the Labrador sample"),
-        h("a", { class: "button button-quiet", href: "/coach" }, "Open the coach"),
+        h("a", { class: "button", href: "/start", id: "home-add-photos" }, "Add my pet's photos"),
+        h(
+          "button",
+          {
+            class: "button button-quiet",
+            type: "button",
+            id: "home-try-samples",
+            onClick: () => void this.openStartWithSamples(),
+          },
+          "Try it with sample photos",
+        ),
       ),
+      h("p", { class: "small-link" }, h("a", { href: "/rescue", id: "home-rescue-link" }, "I work with a rescue")),
       h(
         "ol",
         { class: "steps" },
-        h("li", {}, h("strong", {}, "Score"), " a photo and the listing. Nothing is uploaded."),
-        h("li", {}, h("strong", {}, "Retake"), " and rescore. The app shows the real change, not a promised bonus."),
-        h("li", {}, h("strong", {}, "Share"), " an adoption card. The sponsor button is a simulated pledge."),
+        h("li", {}, h("strong", {}, "Pick"), " your strongest photo on this device. Nothing is uploaded unless you publish a card."),
+        h("li", {}, h("strong", {}, "Meet"), " one rescue animal likely to wait, with a 30-day care goal from that shelter's daily cost."),
+        h("li", {}, h("strong", {}, "Share"), " your pet's card for free, or send a simulated care gift."),
       ),
       h(
         "div",
         { class: "home-grid" },
-        this.noteCard("For shelters", "Free. Built for a volunteer with a phone and a few minutes."),
-        this.noteCard("For pet owners", "The same coach, plus a simulated Portrait Pack. Suggested $2 to $3, pay what you want."),
-        this.noteCard("For supporters", "A simulated $1, $3, or $5 a month toward a fictional demo rescue."),
+        this.noteCard("Always free to download", "Your pet's portrait card is never locked behind a payment button."),
+        this.noteCard("Fairness rule included", "1 in every 5 introductions is reserved for 0–2 month or 60+ month pets. People set this rule because the model under-detects those groups."),
+        this.noteCard("For rescues", "Rank waiting listings by likelihood to wait and coach retake photos in the browser."),
       ),
+    );
+  }
+
+  private startPage(): HTMLElement {
+    const fileInput = h("input", {
+      id: "start-file-input",
+      type: "file",
+      accept: "image/*",
+      multiple: "true",
+      "aria-label": "Add 2 to 6 photos of your pet",
+    }) as HTMLInputElement;
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files?.length) void this.addStartFiles(fileInput.files);
+      fileInput.value = "";
+    });
+
+    const nameInput = h("input", {
+      id: "start-pet-name",
+      type: "text",
+      maxlength: "40",
+      value: this.startPetName,
+      placeholder: "e.g. Sunny",
+    }) as HTMLInputElement;
+    nameInput.addEventListener("input", () => {
+      this.startPetName = nameInput.value;
+    });
+
+    const continueBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "button",
+        id: "start-continue",
+        disabled: this.startPhotos.length === 0 || this.startBusy ? "true" : undefined,
+        onClick: () => {
+          this.flowMode = "fundraising";
+          this.go("/card");
+        },
+      },
+      "Continue to card",
+    );
+
+    return h(
+      "section",
+      { class: "stack" },
+      h("div", { class: "page-head" }, h("h1", {}, "Pick your pet's strongest photo"), h("p", {}, "Add 2 to 6 photos (or 1 photo to skip comparison). FurFrame ranks them on your device.")),
+      h("p", { class: "hint", id: "start-privacy-note" }, "Your photos stay on this device unless you publish a card."),
+      h("label", { class: "field" }, "Your pet's name", nameInput),
+      h(
+        "div",
+        { class: "drop" },
+        h("label", { class: "field" }, "Add photos (2–6 recommended, up to 6)", fileInput),
+        h(
+          "div",
+          { class: "actions" },
+          h("button", { type: "button", class: "button button-quiet", id: "start-try-samples", onClick: () => void this.addStartSamplePair() }, "Try it with sample photos"),
+          ...SAMPLES.filter((s) => s.id !== "eiffel").map((s) =>
+            h("button", { type: "button", class: "button button-quiet", onClick: () => void this.addSingleStartSample(s.id) }, `Add ${s.label}`),
+          ),
+          h("button", { type: "button", class: "button button-quiet", onClick: () => void this.addSingleStartSample("eiffel") }, "Add Not a pet"),
+        ),
+      ),
+      h(
+        "p",
+        { id: "start-status", class: this.startError ? "status warning" : "status", role: "status", "aria-live": "polite" },
+        this.startError || this.startStatus,
+      ),
+      h("div", { id: "start-retry-host" }),
+      h("div", { id: "start-gap-host" }),
+      h("div", { id: "start-grid", class: "start-grid" }),
+      h("div", { class: "actions" }, continueBtn),
+    );
+  }
+
+  private async openStartWithSamples() {
+    this.flowMode = "fundraising";
+    if (!this.startPetName) this.startPetName = "Sunny";
+    this.go("/start");
+    await this.addStartSamplePair();
+  }
+
+  private async addStartSamplePair() {
+    this.flowMode = "fundraising";
+    if (!this.startPetName) this.startPetName = "Sunny";
+    this.startError = "";
+    this.startStatus = "Loading sample photos…";
+    this.paintStartPhotos();
+    for (const id of ["labrador", "spaniel"]) {
+      const sample = SAMPLES.find((s) => s.id === id);
+      if (!sample) continue;
+      if (this.startPhotos.length >= 6) break;
+      try {
+        const loaded = await this.decodeSample(sample);
+        this.startPhotos.push({
+          id: crypto.randomUUID(),
+          name: sample.label,
+          width: loaded.decoded.width,
+          height: loaded.decoded.height,
+          displayUrl: loaded.decoded.displayUrl,
+          revoke: loaded.decoded.revoke,
+          bitmap: loaded.decoded.bitmap,
+          tensor: loaded.tensor,
+        });
+      } catch (err) {
+        this.startError = `Could not load sample photo (${sample.label}): ${err instanceof Error ? err.message : "network error"}.`;
+        this.paintStartPhotos(() => void this.addStartSamplePair());
+        return;
+      }
+    }
+    await this.scoreStartPhotos();
+  }
+
+  private async addSingleStartSample(id: string) {
+    const sample = SAMPLES.find((s) => s.id === id);
+    if (!sample) return;
+    if (this.startPhotos.length >= 6) {
+      this.startStatus = "Up to 6 photos can be compared at once. Remove one to add another.";
+      this.paintStartPhotos();
+      return;
+    }
+    this.flowMode = "fundraising";
+    if (!this.startPetName && sample.id !== "eiffel") this.startPetName = sample.listing.name;
+    this.startError = "";
+    this.startStatus = `Loading ${sample.label}…`;
+    this.paintStartPhotos();
+    try {
+      const loaded = await this.decodeSample(sample);
+      this.startPhotos.push({
+        id: crypto.randomUUID(),
+        name: sample.label,
+        width: loaded.decoded.width,
+        height: loaded.decoded.height,
+        displayUrl: loaded.decoded.displayUrl,
+        revoke: loaded.decoded.revoke,
+        bitmap: loaded.decoded.bitmap,
+        tensor: loaded.tensor,
+      });
+    } catch (err) {
+      this.startError = `Could not load ${sample.label}: ${err instanceof Error ? err.message : "network error"}.`;
+      this.paintStartPhotos(() => void this.addSingleStartSample(id));
+      return;
+    }
+    await this.scoreStartPhotos();
+  }
+
+  private async addStartFiles(files: FileList) {
+    this.flowMode = "fundraising";
+    this.startError = "";
+    const room = 6 - this.startPhotos.length;
+    if (room <= 0) {
+      this.startStatus = "Up to 6 photos can be compared at once. Remove one to add another.";
+      this.paintStartPhotos();
+      return;
+    }
+    const picked = Array.from(files).slice(0, room);
+    for (const file of picked) {
+      try {
+        const decoded = await decodeImage(file);
+        const tensor = tensorFromBitmap(decoded.bitmap);
+        this.startPhotos.push({
+          id: crypto.randomUUID(),
+          name: file.name || "Photo",
+          width: decoded.width,
+          height: decoded.height,
+          displayUrl: decoded.displayUrl,
+          revoke: decoded.revoke,
+          bitmap: decoded.bitmap,
+          tensor,
+        });
+      } catch {
+        this.startError = `Could not read ${file.name || "that image"}. Try a JPEG or PNG.`;
+      }
+    }
+    await this.scoreStartPhotos();
+  }
+
+  private async scoreStartPhotos() {
+    if (this.startPhotos.length === 0) return;
+    const gen = ++this.startScoreGen;
+    this.startBusy = true;
+    this.startError = "";
+    this.startStatus = "Scoring photos on this device with the Lite model…";
+    this.paintStartPhotos();
+    const snap = this.startPhotos.map((photo) => ({ id: photo.id, tensor: photo.tensor }));
+    try {
+      const scored = new Map<string, PhotoRead>();
+      for (const photo of snap) {
+        scored.set(photo.id, await scoreLite(photo.tensor));
+        if (this.startScoreGen !== gen) return;
+      }
+      for (const photo of this.startPhotos) {
+        const lite = scored.get(photo.id);
+        if (lite) photo.lite = lite;
+      }
+      this.startPhotos.sort((a, b) => (b.lite?.appeal ?? -1) - (a.lite?.appeal ?? -1));
+      if (!this.startSelectedId || !this.startPhotos.some((p) => p.id === this.startSelectedId)) {
+        this.startSelectedId = this.startPhotos[0]?.id ?? null;
+      }
+      this.startStatus =
+        this.startPhotos.length === 1
+          ? "Scored on this device. You can continue with this photo or add more to compare."
+          : `Scored ${this.startPhotos.length} photos on this device. You can change your pick anytime.`;
+    } catch (err) {
+      if (this.startScoreGen !== gen) return;
+      this.startError = `Could not score photos on this device: ${err instanceof Error ? err.message : "model load failed"}.`;
+    } finally {
+      if (this.startScoreGen === gen) {
+        this.startBusy = false;
+        this.paintStartPhotos(() => void this.scoreStartPhotos());
+      }
+    }
+  }
+
+  private removeStartPhoto(id: string) {
+    const idx = this.startPhotos.findIndex((p) => p.id === id);
+    if (idx < 0) return;
+    const [removed] = this.startPhotos.splice(idx, 1);
+    if (removed) {
+      removed.bitmap.close();
+      if (removed.revoke) URL.revokeObjectURL(removed.displayUrl);
+    }
+    if (this.startSelectedId === id) this.startSelectedId = this.startPhotos[0]?.id ?? null;
+    this.startScoreGen += 1;
+    this.startBusy = false;
+    this.paintStartPhotos();
+  }
+
+  private paintStartPhotos(onRetry?: () => void) {
+    const statusEl = document.getElementById("start-status");
+    if (statusEl) {
+      statusEl.textContent = this.startError || this.startStatus;
+      statusEl.className = this.startError ? "status warning" : "status";
+    }
+    const retryHost = document.getElementById("start-retry-host");
+    if (retryHost) {
+      if (this.startError && onRetry) {
+        const btn = h("button", { type: "button", class: "button button-quiet", id: "start-retry" }, "Try again");
+        btn.addEventListener("click", onRetry);
+        retryHost.replaceChildren(btn);
+      } else {
+        retryHost.replaceChildren();
+      }
+    }
+    const continueBtn = document.getElementById("start-continue") as HTMLButtonElement | null;
+    if (continueBtn) continueBtn.disabled = this.startPhotos.length === 0 || this.startBusy;
+
+    const gapHost = document.getElementById("start-gap-host");
+    if (gapHost) {
+      if (this.startPhotos.length >= 2 && this.startPhotos[0]?.lite && this.startPhotos[1]?.lite) {
+        const gap = this.startPhotos[0].lite.appeal - this.startPhotos[1].lite.appeal;
+        const info = photoGapLabel(gap);
+        gapHost.replaceChildren(h("p", { class: "gap-banner", id: "start-gap-label" }, info.label));
+      } else {
+        gapHost.replaceChildren();
+      }
+    }
+
+    const grid = document.getElementById("start-grid");
+    if (!grid) return;
+    if (this.startPhotos.length === 0) {
+      grid.replaceChildren();
+      return;
+    }
+    grid.replaceChildren(
+      ...this.startPhotos.map((photo, index) => {
+        const selected = photo.id === this.startSelectedId;
+        const gate = photo.lite ? gateMessage(photo.lite.petProb) : null;
+        return h(
+          "figure",
+          { class: selected ? "start-shot is-selected" : "start-shot", "data-photo-id": photo.id },
+          h("img", { src: photo.displayUrl, alt: photo.name }),
+          h(
+            "figcaption",
+            {},
+            h("strong", {}, `#${index + 1} · ${photo.name}`),
+            photo.lite ? h("p", { class: "hint" }, `Lite appeal: ${points(photo.lite.appeal)}`) : h("p", { class: "hint" }, "Scoring…"),
+            gate && gate.level !== "ok" ? h("p", { class: gate.level === "none" ? "warning hard" : "warning", role: "status" }, gate.message) : null,
+            h(
+              "div",
+              { class: "actions" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: selected ? "button" : "button button-quiet",
+                  "aria-pressed": selected ? "true" : "false",
+                  onClick: () => {
+                    this.startSelectedId = photo.id;
+                    this.paintStartPhotos();
+                  },
+                },
+                selected ? "Selected for card" : "Use this photo",
+              ),
+              h("button", { type: "button", class: "button button-quiet", onClick: () => this.removeStartPhoto(photo.id) }, "Remove"),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
+  private async scoreDemoListings(pets: WaitingPet[]): Promise<WaitingPet[]> {
+    const scored: WaitingPet[] = [];
+    for (const pet of pets) {
+      const spec = demoSpecById(pet.id);
+      if (!spec) {
+        scored.push(pet);
+        continue;
+      }
+      const decoded = await decodeImage(spec.photoUrl);
+      try {
+        const tensor = tensorFromBitmap(decoded.bitmap);
+        const lite = await scoreLite(tensor);
+        const outlook = await scoreAdoption(spec.listing, { appeal: lite.appeal, flags: lite.flags, petProb: lite.petProb });
+        scored.push({
+          ...pet,
+          pWait100: outlook.probs[4] ?? 0,
+          reasons: explainWaitingPet(spec.listing, false),
+        });
+      } finally {
+        decoded.bitmap.close();
+        if (decoded.revoke) URL.revokeObjectURL(decoded.displayUrl);
+      }
+    }
+    this.demoScoresReady = true;
+    return scored;
+  }
+
+  private async ensureWaitingPets(forceReload = false) {
+    if (this.waitingPetsLoaded && !forceReload) return;
+    const loaded = await loadWaitingPets();
+    let pets = loaded.pets;
+    try {
+      pets = await this.scoreDemoListings(pets);
+      this.waitingPetsError = loaded.error ?? "";
+    } catch (err) {
+      this.waitingPetsError = err instanceof Error ? err.message : "Could not score demo listings on this device.";
+    }
+    this.waitingPets = selectWaitingOrder(pets);
+    this.waitingPetsLoaded = true;
+    if (this.waitingPetIndex >= this.waitingPets.length) this.waitingPetIndex = 0;
+  }
+
+  private rescuePage(): HTMLElement {
+    const formState = {
+      photoUrl: "/samples/mixed-dog.jpg",
+      photoTensor: null as Float32Array | null,
+    };
+
+    const nameIn = h("input", { id: "rescue-name", type: "text", maxlength: "40", required: "true", placeholder: "e.g. Maple" }) as HTMLInputElement;
+    const speciesSel = h("select", { id: "rescue-species" }, h("option", { value: "1" }, "Dog"), h("option", { value: "2" }, "Cat")) as HTMLSelectElement;
+    const breedSel = h("select", { id: "rescue-breed" }) as HTMLSelectElement;
+    const fillBreeds = (sp: 1 | 2) => {
+      breedSel.replaceChildren(...breedsFor(sp).map((b) => h("option", { value: String(b.id) }, b.name)));
+      breedSel.value = String(defaultBreed(sp));
+    };
+    fillBreeds(1);
+    speciesSel.addEventListener("change", () => {
+      fillBreeds(Number(speciesSel.value) === 2 ? 2 : 1);
+    });
+
+    const ageIn = h("input", { id: "rescue-age", type: "number", min: "0", max: "240", value: "36" }) as HTMLInputElement;
+    const costIn = h("input", { id: "rescue-daily-cost", type: "number", min: "1", max: "50", step: "1", value: "3" }) as HTMLInputElement;
+    const rescueSel = h("select", { id: "rescue-org" }, ...RESCUES.map((r) => h("option", { value: r.id }, r.name))) as HTMLSelectElement;
+    const descIn = h("textarea", { id: "rescue-desc", rows: "3", placeholder: "Short calm note about temperament, routines, and care." }) as HTMLTextAreaElement;
+    const photoIn = h("input", { id: "rescue-photo", type: "file", accept: "image/*", "aria-label": "Waiting pet photo" }) as HTMLInputElement;
+    const statusEl = h("p", { id: "rescue-status", class: "status", role: "status", "aria-live": "polite" }, this.rescueStatus);
+    const listHost = h("div", { id: "rescue-ranked-list" }, h("p", { class: "hint" }, "Loading ranked listings…"));
+
+    const renderList = async (force = false) => {
+      await this.ensureWaitingPets(force);
+      const items = this.waitingPets.map((pet, idx) => {
+        const band = waitRateInTen(pet.pWait100);
+        return h(
+          "li",
+          { class: "rescue-item" },
+          h("img", { src: pet.photoUrl, alt: pet.name }),
+          h(
+            "div",
+            {},
+            h(
+              "p",
+              {},
+              h("strong", {}, `#${idx + 1} · ${pet.name}`),
+              " · ",
+              formatAgeMonths(pet.ageMonths),
+              " · ",
+              h("span", { class: "badge-demo" }, pet.isLocal ? "Local browser listing" : "Demo listing"),
+              pet.fairnessSlot ? h("span", { class: "badge-demo" }, " 1-in-5 fairness slot") : null,
+            ),
+            h("p", { class: "hint" }, `${pet.rescueName} · ${band.phrase} still waiting after 100 days.`),
+            h("p", { class: "hint" }, `30 days of care: ${formatMoney(pet.goalCents)} (${formatMoney(pet.dailyCostCents)}/day). Funded so far: ${formatMoney(pet.fundedCents)}.`),
+          ),
+        );
+      });
+      const listNodes: Node[] = [
+        h("h2", {}, `Ranked waiting list (${this.waitingPets.length})`),
+        h(
+          "p",
+          { class: "hint" },
+          "Ordered by the model's chance of waiting more than 100 days, with 1 slot in every 5 reserved by a human fairness rule for 0–2 month or 60+ month pets. That fairness rule is set by people, not learned by the model.",
+        ),
+      ];
+      if (this.waitingPetsError) {
+        listNodes.push(
+          h(
+            "div",
+            { class: "warning", role: "alert" },
+            h("p", {}, this.waitingPetsError),
+            h("button", { type: "button", class: "button button-quiet", id: "rescue-retry", onClick: () => void renderList(true) }, "Try again"),
+          ),
+        );
+      }
+      listNodes.push(h("ol", { class: "rescue-list" }, ...items));
+      listHost.replaceChildren(...listNodes);
+    };
+
+    photoIn.addEventListener("change", async () => {
+      const file = photoIn.files?.[0];
+      if (!file) return;
+      try {
+        const decoded = await decodeImage(file);
+        formState.photoTensor = tensorFromBitmap(decoded.bitmap);
+        formState.photoUrl = (await jpegDataUrl(decoded.bitmap)) || "/samples/mixed-dog.jpg";
+        decoded.bitmap.close();
+        if (decoded.revoke) URL.revokeObjectURL(decoded.displayUrl);
+        statusEl.textContent = "Photo ready for on-device scoring.";
+      } catch {
+        statusEl.textContent = "Could not read that photo. Using a demo photo instead.";
+      }
+    });
+
+    const form = h(
+      "form",
+      { class: "panel stack-form", id: "rescue-intake-form" },
+      h("h2", {}, "Add a waiting pet (browser-local)"),
+      h(
+        "p",
+        { class: "hint" },
+        "Listings you add here stay in this browser and appear right away in your /card fundraising flow. They are not added to the public list, because client-side scores can be edited.",
+      ),
+      h("label", { class: "field" }, "Pet name", nameIn),
+      h("div", { class: "split" }, h("label", { class: "field" }, "Species", speciesSel), h("label", { class: "field" }, "Age (months)", ageIn)),
+      h("div", { class: "split" }, h("label", { class: "field" }, "Breed", breedSel), h("label", { class: "field" }, "Daily care cost ($/day)", costIn)),
+      h("label", { class: "field" }, "Rescue", rescueSel),
+      h("label", { class: "field" }, "Listing description", descIn),
+      h("label", { class: "field" }, "Photo (optional)", photoIn),
+      h("button", { type: "submit", class: "button", id: "rescue-submit" }, "Score and add to local list"),
+      statusEl,
+    );
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (this.rescueBusy) return;
+      const petName = nameIn.value.trim();
+      if (!petName) {
+        statusEl.textContent = "Enter the pet's name.";
+        return;
+      }
+      this.rescueBusy = true;
+      statusEl.textContent = "Scoring listing on this device…";
+      try {
+        const sp = Number(speciesSel.value) === 2 ? 2 : 1;
+        const ageMonths = Math.max(0, Math.min(240, Math.round(Number(ageIn.value) || 0)));
+        const dailyCostCents = Math.max(100, Math.min(5000, Math.round((Number(costIn.value) || 3) * 100)));
+        const rescueId = (rescueSel.value as RescueId) || "harbor";
+        const listing: ListingInput = {
+          ...blankListing(),
+          name: petName,
+          species: sp,
+          ageMonths,
+          breed1: Number(breedSel.value) || defaultBreed(sp),
+          vaccinated: 1,
+          dewormed: 1,
+          sterilized: 1,
+          description: descIn.value.trim() || `${petName} is waiting for a home.`,
+        };
+        const litePhoto = formState.photoTensor
+          ? await scoreLite(formState.photoTensor).then((r) => ({ appeal: r.appeal, flags: r.flags, petProb: r.petProb }))
+          : null;
+        const outlook = await scoreAdoption(listing, litePhoto);
+        const pWait100 = outlook.probs[4] ?? 0;
+        const newPet: WaitingPet = {
+          id: `local-${Date.now().toString(36)}`,
+          name: petName,
+          species: sp,
+          ageMonths,
+          rescueId,
+          rescueName: rescueName(rescueId) ?? "Harbor Lane Rescue (demo)",
+          photoUrl: formState.photoUrl || (sp === 2 ? "/samples/cat.jpg" : "/samples/mixed-dog.jpg"),
+          dailyCostCents,
+          goalCents: goalCentsForDaily(dailyCostCents),
+          fundedCents: 0,
+          pWait100,
+          reasons: explainWaitingPet(listing, false),
+          isDemo: false,
+          isLocal: true,
+        };
+        saveLocalRescuePet(newPet);
+        this.waitingPetsLoaded = false;
+        await renderList(true);
+        statusEl.textContent = `Added ${petName} to your local browser list (${waitRateInTen(pWait100).phrase} still waiting after 100 days). It is now live in /card on this device.`;
+        nameIn.value = "";
+        descIn.value = "";
+      } catch (err) {
+        statusEl.textContent = `Could not score listing: ${err instanceof Error ? err.message : "model error"}.`;
+        const retry = h("button", { type: "button", class: "button button-quiet", id: "rescue-score-retry" }, "Try again");
+        retry.addEventListener("click", () => form.requestSubmit());
+        statusEl.after(retry);
+      } finally {
+        this.rescueBusy = false;
+      }
+    });
+
+    queueMicrotask(() => void renderList(false));
+
+    return h(
+      "section",
+      { class: "stack" },
+      h("div", { class: "page-head" }, h("h1", {}, "Rescue intake"), h("p", {}, "Rank waiting pets on your device and set each pet's daily care cost. The 30-day goal is 30 times that daily cost.")),
+      h(
+        "div",
+        { class: "actions" },
+        h("a", { class: "button button-quiet", href: "/coach" }, "Open Photo Coach (retake tool)"),
+        h("a", { class: "button button-quiet", href: "/card" }, "View fundraising card flow"),
+      ),
+      h("div", { class: "coach-grid" }, form, listHost),
     );
   }
 
@@ -1090,40 +1666,88 @@ export class App {
 
   private cardPage(): HTMLElement {
     const preview = h("div", { id: "card-preview", class: "preview" });
+    const right = h("div", { id: "waiting-pet-column", class: "stack" }, h("div", { id: "waiting-pet-panel" }), h("div", { id: "card-form" }));
     const page = h(
       "section",
       { class: "stack" },
-      h("h1", {}, "Adoption card"),
-      h("p", {}, "Download a PNG on this device, or publish a small JPEG and a share link. Publishing is the only time the photo leaves the browser."),
-      preview,
-      h("div", { id: "card-form" }),
+      h("h1", {}, "Your pet's card"),
+      h("p", {}, "Download your card for free, or meet a waiting rescue pet and send a simulated care gift."),
+      h("div", { class: "card-split" }, preview, right),
     );
     queueMicrotask(() => void this.fillCard(preview));
     return page;
   }
 
+  private selectedStartPhoto(): StartPhoto | null {
+    if (!this.startPhotos.length) return null;
+    return this.startPhotos.find((p) => p.id === this.startSelectedId) ?? this.startPhotos[0] ?? null;
+  }
+
   private async fillCard(preview: HTMLElement) {
-    const photo = this.photos[this.cover];
+    const useStart = this.flowMode === "fundraising" && this.startPhotos.length > 0;
+    const startPhoto = useStart ? this.selectedStartPhoto() : null;
+    const coachPhoto = !useStart ? this.photos[this.cover] : null;
+    const photo = startPhoto ?? coachPhoto;
+
     if (!photo) {
-      preview.replaceChildren(h("p", {}, "Score a photo in the coach first."), h("a", { href: "/coach" }, "Go to the coach"));
+      preview.replaceChildren(
+        h("p", {}, "Add a photo first to make your pet's card."),
+        h("div", { class: "actions" }, h("a", { class: "button", href: "/start" }, "Add my pet's photos"), h("a", { class: "button button-quiet", href: "/coach" }, "Go to the coach")),
+      );
       return;
     }
-    // Only a result computed for this exact cover photo, photos, and listing may appear on the card.
-    const result = this.freshResult();
-    const stale = this.isStale();
-    const story = stale ? STALE_CARD_STORY : (this.listing.description || "Looking for a home.").slice(0, 280);
-    const gate = result && result.petProb !== null ? gateMessage(result.petProb) : null;
-    const warning = gate && gate.level !== "ok" ? gate.message : null;
-    const notice = stale ? this.staleReason() : null;
-    const text: AdoptionCardText = {
-      name: this.listing.name || "A pet",
-      story,
-      appeal: result?.appeal ?? null,
-      p30: result?.outlook.p30 ?? null,
-      wait: stale ? "Score again to see a wait band" : result?.outlook.bandLabel ?? "",
-      notice,
-      warning,
-    };
+
+    await this.ensureWaitingPets(false);
+    const activePet = this.waitingPets[this.waitingPetIndex] ?? null;
+
+    let text: AdoptionCardText;
+    let gateLevel: "ok" | "soft" | "none" = "ok";
+    let storyForPublish: string;
+    let appealForPublish: number | null;
+    let p30ForPublish: number | null;
+    let waitBandForPublish: string;
+
+    if (useStart && startPhoto) {
+      const petName = this.startPetName.trim() || "My pet";
+      const lite = startPhoto.lite ?? null;
+      const gate = lite ? gateMessage(lite.petProb) : null;
+      gateLevel = gate?.level ?? "ok";
+      const warning = gate && gate.level !== "ok" ? gate.message : null;
+      storyForPublish = activePet ? `${petName} is meeting ${activePet.name} at ${activePet.rescueName}.` : "Portrait card created on this device.";
+      appealForPublish = lite?.appeal ?? null;
+      p30ForPublish = null;
+      waitBandForPublish = activePet ? waitRateInTen(activePet.pWait100).phrase : "";
+      text = {
+        name: petName,
+        story: storyForPublish,
+        appeal: appealForPublish,
+        p30: null,
+        wait: activePet ? `Meeting ${activePet.name} (${waitRateInTen(activePet.pWait100).phrase})` : "",
+        notice: lite ? null : "This photo is not scored yet.",
+        warning,
+      };
+    } else {
+      const result = this.freshResult();
+      const stale = this.isStale();
+      storyForPublish = stale ? STALE_CARD_STORY : (this.listing.description || "Looking for a home.").slice(0, 280);
+      const gate = result && result.petProb !== null ? gateMessage(result.petProb) : null;
+      gateLevel = gate?.level ?? "ok";
+      const warning = gate && gate.level !== "ok" ? gate.message : null;
+      const notice = stale ? this.staleReason() : null;
+      appealForPublish = result?.appeal ?? null;
+      p30ForPublish = result?.outlook.p30 ?? null;
+      waitBandForPublish = stale ? "" : result?.outlook.bandLabel ?? "";
+      text = {
+        name: this.listing.name || "A pet",
+        story: storyForPublish,
+        appeal: appealForPublish,
+        p30: p30ForPublish,
+        wait: stale ? "Score again to see a wait band" : result?.outlook.bandLabel ?? "",
+        notice,
+        warning,
+      };
+    }
+
     const card = await drawAdoptionCard({ ...text, bitmap: photo.bitmap });
     card.id = "card-canvas";
     const lines = adoptionCardLines(text);
@@ -1145,24 +1769,192 @@ export class App {
         h("dt", {}, "Description"),
         h("dd", { id: "card-summary-story" }, lines.story),
       ),
-      notice ? h("p", { id: "card-stale", class: "warning", role: "status" }, notice, " ", h("a", { href: "/coach" }, "Go to the coach and score again"), ".") : null,
-      warning ? h("p", { id: "card-warning", class: gate?.level === "none" ? "warning hard" : "warning" }, warning) : null,
+      text.notice
+        ? h("p", { id: "card-stale", class: "warning", role: "status" }, text.notice, " ", h("a", { href: useStart ? "/start" : "/coach" }, useStart ? "Go back and score again" : "Go to the coach and score again"), ".")
+        : null,
+      text.warning ? h("p", { id: "card-warning", class: gateLevel === "none" ? "warning hard" : "warning" }, text.warning) : null,
     );
-    // Keep the label identical to the text summary.
     card.setAttribute("aria-label", adoptionCardLabel(text));
-    preview.replaceChildren(card, summary);
-    const link = h("a", { class: "button", href: card.toDataURL("image/png"), download: "furframe-card.png" }, "Download PNG");
-    preview.append(h("div", { class: "actions" }, link));
-    const host = document.getElementById("card-form");
-    if (!host) return;
-    await mountMoneyForm(host, {
-      kind: "card",
-      petName: () => this.listing.name || "A pet",
-      story: () => story,
-      appeal: () => result?.appeal ?? null,
-      p30: () => result?.outlook.p30 ?? null,
-      waitBand: () => (stale ? "" : result?.outlook.bandLabel ?? ""),
+
+    const downloadLink = h("a", { class: "button", id: "card-download", href: card.toDataURL("image/png"), download: "furframe-card.png" }, "Download card (free)");
+    const switcher =
+      useStart && this.startPhotos.length > 1
+        ? h(
+            "div",
+            { class: "actions", id: "card-photo-switcher" },
+            ...this.startPhotos.map((p, idx) =>
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: p.id === this.startSelectedId ? "button" : "button button-quiet",
+                  "aria-pressed": p.id === this.startSelectedId ? "true" : "false",
+                  onClick: () => {
+                    this.startSelectedId = p.id;
+                    void this.fillCard(preview);
+                  },
+                },
+                `Photo #${idx + 1}: ${p.name}`,
+              ),
+            ),
+          )
+        : null;
+
+    const skipHost = h("div", { id: "skip-card-host" });
+    const previewNodes: Node[] = [card, h("div", { class: "actions" }, downloadLink, h("a", { class: "button button-quiet", href: useStart ? "/start" : "/coach" }, "Change photo"))];
+    if (switcher) previewNodes.push(switcher);
+    previewNodes.push(skipHost, summary);
+    preview.replaceChildren(...previewNodes);
+
+    const waitingPanel = document.getElementById("waiting-pet-panel");
+    const formHost = document.getElementById("card-form");
+    if (!waitingPanel || !formHost) return;
+
+    if (!activePet) {
+      waitingPanel.replaceChildren(h("div", { class: "panel" }, h("h2", {}, "All demo pets are funded"), h("p", {}, "Every waiting pet in this session has reached its 30-day care goal.")));
+      formHost.replaceChildren();
+      return;
+    }
+
+    const band = waitRateInTen(activePet.pWait100);
+    const pctFunded = Math.min(100, Math.round((activePet.fundedCents / Math.max(1, activePet.goalCents)) * 100));
+    const reasons = activePet.reasons.length ? activePet.reasons : explainWaitingPet(blankListing(), Boolean(activePet.fairnessSlot));
+    const displayReasons = activePet.fairnessSlot
+      ? [...reasons.filter((r) => !r.startsWith("Human fairness rule")).slice(0, 2), FAIRNESS_RULE_COPY]
+      : reasons.slice(0, 3);
+
+    const retryWaitingBtn = this.waitingPetsError
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "button button-quiet",
+            id: "waiting-retry",
+            onClick: async () => {
+              this.waitingPetsLoaded = false;
+              await this.ensureWaitingPets(true);
+              await this.fillCard(preview);
+            },
+          },
+          "Try again",
+        )
+      : null;
+
+    const waitingNodes: Node[] = [];
+    if (this.waitingPetsError) {
+      waitingNodes.push(h("div", { class: "warning", role: "alert" }, h("p", {}, `Could not load live progress (${this.waitingPetsError}). Showing the local demo list.`), retryWaitingBtn));
+    }
+    waitingNodes.push(
+      h(
+        "article",
+        {
+          class: "panel waiting-card",
+          id: "waiting-pet-card",
+          "data-waiting-pet-id": activePet.id,
+          "data-p-wait": String(activePet.pWait100),
+        },
+        h(
+          "div",
+          { class: "waiting-head" },
+          h("img", { class: "waiting-photo", src: activePet.photoUrl, alt: `${activePet.name}, ${activePet.species === 2 ? "cat" : "dog"}` }),
+          h(
+            "div",
+            {},
+            h("span", { class: "badge-demo" }, activePet.isLocal ? "Local browser listing" : "Demo listing"),
+            h("h2", { id: "waiting-pet-name" }, activePet.name),
+            h("p", { class: "hint", id: "waiting-pet-meta" }, `${formatAgeMonths(activePet.ageMonths)} · ${activePet.rescueName}`),
+          ),
+        ),
+        h("p", { id: "waiting-pet-rate" }, band.sentence),
+        h("p", { id: "waiting-pet-goal" }, h("strong", {}, `30 days of care: ${formatMoney(activePet.goalCents)}. Funded so far: ${formatMoney(activePet.fundedCents)}.`)),
+        h(
+          "div",
+          {
+            class: "progress-track",
+            role: "progressbar",
+            "aria-label": `30-day care funding for ${activePet.name}`,
+            "aria-valuenow": String(activePet.fundedCents),
+            "aria-valuemin": "0",
+            "aria-valuemax": String(activePet.goalCents),
+          },
+          h("div", { class: "progress-fill", style: `width:${pctFunded}%` }),
+        ),
+        h("details", { class: "why-details", id: "why-this-pet" }, h("summary", {}, "Why this pet?"), h("ul", {}, ...displayReasons.map((reason) => h("li", {}, reason)))),
+        h(
+          "div",
+          { class: "actions" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "button button-quiet",
+              id: "next-waiting-pet",
+              onClick: () => {
+                if (this.waitingPets.length > 1) {
+                  this.waitingPetIndex = (this.waitingPetIndex + 1) % this.waitingPets.length;
+                  void this.fillCard(preview);
+                }
+              },
+            },
+            "Show me another pet",
+          ),
+        ),
+      ),
+    );
+    waitingPanel.replaceChildren(...waitingNodes);
+
+    clearMoneyWidgets();
+    await mountFundraisingForm(formHost, {
+      waitingPet: activePet,
+      petName: () => text.name,
+      story: () => storyForPublish,
+      appeal: () => appealForPublish,
+      p30: () => p30ForPublish,
+      waitBand: () => waitBandForPublish,
       photoJpeg: () => jpegDataUrl(photo.bitmap),
+      onFunded: (update) => {
+        activePet.fundedCents = update.fundedCents;
+        const goalEl = document.getElementById("waiting-pet-goal");
+        if (goalEl) {
+          goalEl.replaceChildren(h("strong", {}, `30 days of care: ${formatMoney(update.goalCents)}. Funded so far: ${formatMoney(update.fundedCents)}.`));
+        }
+        const bar = waitingPanel.querySelector(".progress-fill") as HTMLElement | null;
+        if (bar) bar.style.width = `${Math.min(100, Math.round((update.fundedCents / Math.max(1, update.goalCents)) * 100))}%`;
+        if (update.fundedCents >= update.goalCents) {
+          this.waitingPets = selectWaitingOrder(this.waitingPets);
+          this.waitingPetIndex = 0;
+        }
+      },
+      onSkip: (publishWithoutGift) => {
+        const pubBtn = h(
+          "button",
+          {
+            type: "button",
+            class: "button button-quiet",
+            id: "publish-free-card",
+            onClick: async () => {
+              pubBtn.setAttribute("disabled", "true");
+              const path = await publishWithoutGift();
+              if (path) {
+                skipHost.replaceChildren(
+                  h("div", { class: "delta", id: "skip-confirmation", role: "status" }, "Free share card saved (no donation recorded). ", h("a", { href: path, id: "free-share-link" }, "Open shared card")),
+                );
+              } else {
+                pubBtn.removeAttribute("disabled");
+              }
+            },
+          },
+          "Publish free share link (no gift)",
+        );
+        skipHost.replaceChildren(
+          h(
+            "div",
+            { class: "delta", id: "skip-confirmation", role: "status" },
+            h("p", {}, "Skipped simulated gift. Your card is free to download above. Nothing was charged and no gift was recorded."),
+            h("div", { class: "actions" }, pubBtn),
+          ),
+        );
+      },
     });
   }
 
@@ -1403,6 +2195,24 @@ export class App {
       "section",
       { class: "stack prose" },
       h("h1", {}, "For judges"),
+      h("h2", {}, "Start here: 5-step fundraising flow"),
+      h("p", {}, "Add a few photos, download a free portrait card, and meet one waiting rescue pet. Start on the new flow first, or use the coach checks below."),
+      h(
+        "div",
+        { class: "actions" },
+        h("a", { class: "button", href: "/start", id: "judges-start-flow" }, "Start the fundraising flow"),
+        h("a", { class: "button button-quiet", href: "/rescue", id: "judges-rescue-flow" }, "Open rescue intake"),
+      ),
+      h(
+        "ol",
+        {},
+        h("li", {}, "Add 2 to 6 pet photos (or sample photos) on /start. The Lite model ranks them on this device."),
+        h("li", {}, "Continue to /card. Download the portrait card for free, and meet one waiting rescue pet."),
+        h("li", {}, "Open Why this pet? to see plain-language reasons and the 1-in-5 human fairness rule."),
+        h("li", {}, "Try a simulated gift with test card 4242 4242 4242 4242, or click Skip and get my card."),
+        h("li", {}, "Open the shared card. It shows that your pet is helping feed the rescue pet only when a gift was recorded."),
+      ),
+      h("h2", {}, "Coach and model checks"),
       h("p", {}, "No login. Every score below is computed in your browser from the public demo photos, which are not from the competition set."),
       h(
         "ol",
@@ -1444,7 +2254,7 @@ export class App {
 
   private sharePage(id: string): HTMLElement {
     const host = h("div", {}, h("p", {}, "Loading the card…"));
-    const page = h("section", { class: "stack" }, h("h1", {}, "Shared card"), host, h("div", { id: "share-pledge" }));
+    const page = h("section", { class: "stack" }, h("h1", {}, "Shared card"), host);
     queueMicrotask(() => void this.loadShare(id, host));
     return page;
   }
@@ -1455,10 +2265,20 @@ export class App {
         h("p", {}, "This is the built-in sample, not a stored pledge."),
         h("img", { src: "/samples/labrador.jpg", alt: "Yellow Labrador, demo photo" }),
         h("p", {}, "Sunny. Score the sample in the coach for a live number."),
+        h("div", { class: "actions" }, h("a", { class: "button", href: "/start", id: "share-make-one" }, "Make one for your pet")),
       );
       return;
     }
     try {
+      type WaitingView = {
+        id: string;
+        name: string;
+        rescue_name: string;
+        daily_cost_cents: number;
+        goal_cents: number;
+        funded_cents: number;
+        photo_url?: string;
+      };
       type CardView = {
         pet_name?: string;
         story?: string;
@@ -1467,20 +2287,38 @@ export class App {
         wait_band?: string;
         photo_jpeg?: string | null;
         rescue_name?: string;
+        waiting_pet_id?: string | null;
+        waiting_pet?: WaitingView | null;
         error?: string;
       };
       let card: CardView | null = null;
-      const response = await fetch(`/api/cards/${encodeURIComponent(id)}`);
-      if (response.ok) {
-        const remote = (await response.json()) as CardView;
-        if (remote.pet_name) card = remote;
+      let networkError: string | null = null;
+      try {
+        const response = await fetch(`/api/cards/${encodeURIComponent(id)}`);
+        if (response.ok) {
+          const remote = (await response.json()) as CardView;
+          if (remote.pet_name) card = remote;
+        } else if (response.status >= 500) {
+          networkError = `Server error (HTTP ${response.status}).`;
+        }
+      } catch (err) {
+        networkError = err instanceof Error ? err.message : "Network error.";
       }
       if (!card) {
         const stored = localCard(id);
         if (!stored) {
-          host.replaceChildren(h("p", { class: "warning" }, "Card not found."));
+          if (networkError) {
+            const retryBtn = h("button", { type: "button", class: "button button-quiet", id: "share-retry", onClick: () => void this.loadShare(id, host) }, "Try again");
+            host.replaceChildren(h("p", { class: "warning", role: "alert" }, `Could not load that card (${networkError}).`), retryBtn);
+            return;
+          }
+          host.replaceChildren(
+            h("p", { class: "warning" }, "Card not found."),
+            h("div", { class: "actions" }, h("a", { class: "button", href: "/start", id: "share-make-one" }, "Make one for your pet")),
+          );
           return;
         }
+        const localPet = stored.waitingPetId ? localWaitingPetById(stored.waitingPetId) : null;
         card = {
           pet_name: stored.petName,
           story: stored.story,
@@ -1489,31 +2327,58 @@ export class App {
           wait_band: stored.waitBand,
           photo_jpeg: stored.photoJpeg,
           rescue_name: stored.rescueName,
+          waiting_pet_id: stored.waitingPetId ?? null,
+          waiting_pet: localPet
+            ? {
+                id: localPet.id,
+                name: localPet.name,
+                rescue_name: localPet.rescueName,
+                daily_cost_cents: localPet.dailyCostCents,
+                goal_cents: localPet.goalCents,
+                funded_cents: localPet.fundedCents,
+                photo_url: localPet.photoUrl,
+              }
+            : null,
         };
       }
-      const cardNodes: Node[] = [h("p", { class: "sim-pill" }, "Simulated card")];
+
+      const petLabel = card.pet_name || "A pet";
+      const wp = card.waiting_pet ?? null;
+      const cardNodes: Node[] = [h("p", { class: "sim-pill" }, "Simulated demo card. No real money moved.")];
       if (card.photo_jpeg) {
-        cardNodes.push(h("img", { class: "share-photo", src: card.photo_jpeg, alt: card.pet_name || "Pet" }));
+        cardNodes.push(h("img", { class: "share-photo", src: card.photo_jpeg, alt: petLabel }));
       }
+      cardNodes.push(h("h2", {}, petLabel));
+
+      if (wp) {
+        const pctFunded = Math.min(100, Math.round((wp.funded_cents / Math.max(1, wp.goal_cents)) * 100));
+        cardNodes.push(
+          h("p", { id: "share-helping-line", class: "gap-banner" }, `${petLabel} is helping feed ${wp.name}`),
+          h("p", { id: "share-progress" }, `30 days of care: ${formatMoney(wp.goal_cents)}. Funded so far: ${formatMoney(wp.funded_cents)}. (${wp.rescue_name})`),
+          h(
+            "div",
+            {
+              class: "progress-track",
+              role: "progressbar",
+              "aria-label": `30-day care funding for ${wp.name}`,
+              "aria-valuenow": String(wp.funded_cents),
+              "aria-valuemin": "0",
+              "aria-valuemax": String(wp.goal_cents),
+            },
+            h("div", { class: "progress-fill", style: `width:${pctFunded}%` }),
+          ),
+        );
+      }
+
       cardNodes.push(
-        h("h2", {}, card.pet_name || "A pet"),
         h("p", {}, card.story || ""),
-        h(
-          "p",
-          {},
-          card.appeal == null ? "Appeal not stored." : `Appeal ${points(card.appeal)}. `,
-          card.p30 == null ? "" : `${pct(card.p30)} chance within 30 days. `,
-          card.wait_band || "",
-        ),
-        h("p", {}, card.rescue_name || ""),
+        h("p", { class: "hint" }, card.appeal == null ? "" : `Lite appeal ${points(card.appeal)}. `, card.p30 == null ? "" : `${pct(card.p30)} chance within 30 days. `, card.wait_band || ""),
+        h("div", { class: "actions" }, h("a", { class: "button", href: "/start", id: "share-make-one" }, "Make one for your pet")),
       );
       host.replaceChildren(...cardNodes);
-      const pledge = document.getElementById("share-pledge");
-      if (pledge) {
-        await mountMoneyForm(pledge, { kind: "pledge", petName: () => card.pet_name || "A pet" });
-      }
     } catch {
-      host.replaceChildren(h("p", { class: "warning" }, "Could not load that card."));
+      const retryBtn = h("button", { type: "button", class: "button button-quiet", id: "share-retry", onClick: () => void this.loadShare(id, host) }, "Try again");
+      host.replaceChildren(h("p", { class: "warning", role: "alert" }, "Could not load that card."), retryBtn);
     }
   }
 }

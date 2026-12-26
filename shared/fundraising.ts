@@ -199,7 +199,7 @@ export function explainWaitingPet(listing: ListingInput, fairnessSlot = false): 
     reasons.push(waitRateReason(WAIT_OVER_100_STATS.mixedBreedDogPct, "mixed-breed dogs"));
   }
   if (reasons.length < 2) {
-    reasons.push("Ranked from listing fields (age, breed, medical status, and text), not from photo quality.");
+    reasons.push("Ranked using listing, text and photo-derived inputs; these are descriptive dataset associations, not causal explanations.");
   }
   if (fairnessSlot) {
     return [

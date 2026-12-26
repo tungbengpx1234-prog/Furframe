@@ -136,7 +136,12 @@ export class App {
   private cardPreview: HTMLElement | null = null;
   private cardRestore: { focusId?: string; announcePet?: boolean } | undefined;
   /** Last simulated donation receipt, kept so a rebuilt form still shows the pet that received the gift. */
-  private lastGiftReceipt: { text: string; cardPath: string | null } | null = null;
+  private lastGiftReceipt: { text: string; cardPath: string | null; waitingPetId: string } | null = null;
+  /** Nested busy count: render, contribute, publish, or token renewal. */
+  private cardBusyCount = 0;
+  private cardBusyTimer: ReturnType<typeof setTimeout> | null = null;
+  private cardBusyTimedOut = false;
+  private cardBusyError = "";
   /** Photos, cover, listing, and mode exactly as they were when `result` was computed. */
   private scoredKey: string | null = null;
   /** Listing exactly as it was when `result` was computed, to tell listing edits apart from photo changes. */
@@ -200,6 +205,10 @@ export class App {
     this.cardPageGen++;
     this.cardRedrawQueued = false;
     this.cardRestore = undefined;
+    this.cardBusyCount = 0;
+    this.cardBusyTimedOut = false;
+    this.cardBusyError = "";
+    this.clearCardBusyTimeout();
     clearMoneyWidgets();
     const page = this.page(path);
     this.root.replaceChildren(this.shell(path, page));
@@ -1721,6 +1730,7 @@ export class App {
       { class: "stack" },
       h("h1", {}, "Your pet's card"),
       h("p", {}, "Download your card for free, or meet a waiting rescue pet and send a simulated care gift."),
+      h("p", { id: "card-updating", class: "status", role: "status", "aria-live": "polite", hidden: "true" }, ""),
       h("div", { class: "card-split" }, preview, right),
     );
     queueMicrotask(() => this.requestCardRedraw(preview));
@@ -1755,6 +1765,7 @@ export class App {
 
   private async drainCardDraws() {
     this.cardDrawing = true;
+    this.beginCardBusy();
     try {
       do {
         this.cardRedrawQueued = false;
@@ -1766,10 +1777,115 @@ export class App {
           await this.paintCard(preview, restore);
         } catch (error) {
           console.error(error);
+          this.cardBusyError = "Could not update your card. You can try again.";
         }
       } while (this.cardRedrawQueued);
     } finally {
       this.cardDrawing = false;
+      this.endCardBusy();
+    }
+  }
+
+  private cardBusyApi() {
+    return {
+      begin: () => this.beginCardBusy(),
+      end: () => this.endCardBusy(),
+      locked: () => this.cardIsLocked(),
+    };
+  }
+
+  private cardIsLocked(): boolean {
+    return this.cardBusyCount > 0 && !this.cardBusyTimedOut;
+  }
+
+  private beginCardBusy() {
+    this.cardBusyCount += 1;
+    if (this.cardBusyCount === 1) {
+      this.cardBusyTimedOut = false;
+      if (!this.cardBusyError.startsWith("Could not")) this.cardBusyError = "";
+      this.armCardBusyTimeout();
+    }
+    this.applyCardLock();
+  }
+
+  private endCardBusy() {
+    this.cardBusyCount = Math.max(0, this.cardBusyCount - 1);
+    if (this.cardBusyCount === 0) {
+      this.clearCardBusyTimeout();
+      this.cardBusyTimedOut = false;
+      if (!this.cardBusyError.startsWith("Could not")) this.cardBusyError = "";
+    }
+    this.applyCardLock();
+  }
+
+  private armCardBusyTimeout() {
+    this.clearCardBusyTimeout();
+    this.cardBusyTimer = setTimeout(() => {
+      if (this.cardBusyCount <= 0) return;
+      this.cardBusyTimedOut = true;
+      this.cardBusyError = "Updating your card took too long. You can try again.";
+      this.applyCardLock();
+    }, 10000);
+  }
+
+  private clearCardBusyTimeout() {
+    if (this.cardBusyTimer) {
+      clearTimeout(this.cardBusyTimer);
+      this.cardBusyTimer = null;
+    }
+  }
+
+  private applyCardLock() {
+    const locked = this.cardIsLocked();
+    const updating = document.getElementById("card-updating");
+    if (updating) {
+      if (this.cardBusyError) {
+        updating.hidden = false;
+        updating.removeAttribute("hidden");
+        updating.textContent = this.cardBusyError;
+        updating.className = "status warning";
+      } else if (this.cardBusyCount > 0) {
+        updating.hidden = false;
+        updating.removeAttribute("hidden");
+        updating.textContent = "Updating your card…";
+        updating.className = "status";
+      } else {
+        updating.hidden = true;
+        updating.setAttribute("hidden", "true");
+        updating.textContent = "";
+        updating.className = "status";
+      }
+    }
+    const setDisabled = (el: Element | null, disabled: boolean) => {
+      if (el instanceof HTMLButtonElement) el.disabled = disabled;
+    };
+    setDisabled(document.getElementById("fund-submit"), locked);
+    setDisabled(document.getElementById("fund-skip"), locked);
+    setDisabled(document.getElementById("publish-free-card"), locked);
+    setDisabled(document.getElementById("next-waiting-pet"), locked);
+    for (const btn of Array.from(document.querySelectorAll("#card-photo-switcher button"))) setDisabled(btn, locked);
+    const download = document.getElementById("card-download");
+    if (download instanceof HTMLAnchorElement) {
+      if (locked) {
+        if (download.getAttribute("href")) download.dataset.href = download.getAttribute("href") || "";
+        download.removeAttribute("href");
+        download.setAttribute("aria-disabled", "true");
+        download.setAttribute("tabindex", "-1");
+      } else {
+        if (download.dataset.href) download.setAttribute("href", download.dataset.href);
+        download.removeAttribute("aria-disabled");
+        download.removeAttribute("tabindex");
+      }
+    }
+    const changePhoto = [...document.querySelectorAll("#card-preview a")].find((a) => (a.textContent || "").trim() === "Change photo");
+    if (changePhoto instanceof HTMLAnchorElement) {
+      if (locked) {
+        changePhoto.setAttribute("aria-disabled", "true");
+        changePhoto.setAttribute("tabindex", "-1");
+      } else {
+        changePhoto.removeAttribute("aria-disabled");
+        changePhoto.removeAttribute("tabindex");
+      }
     }
   }
 
@@ -1854,14 +1970,65 @@ export class App {
     };
   }
 
-  /** Show the stored donation receipt, named for the pet that received the gift, on a rebuilt form. */
+  /** Show the stored donation receipt only on the screen of the pet that received the gift. */
   private restoreGiftReceipt(formHost: HTMLElement) {
-    const receipt = this.lastGiftReceipt;
     const status = formHost.querySelector("#fund-status");
-    if (!receipt || !(status instanceof HTMLElement)) return;
-    if ((status.textContent || "").trim() !== "") return;
-    status.textContent = receipt.text;
-    if (receipt.cardPath) status.append(" ", h("a", { href: receipt.cardPath, id: "fund-share-link" }, "Open shared card"));
+    if (!(status instanceof HTMLElement)) return;
+    const pet = this.currentWaitingPet();
+    const receipt = this.lastGiftReceipt;
+    if (receipt && pet && receipt.waitingPetId === pet.id) {
+      status.replaceChildren();
+      status.textContent = receipt.text;
+      status.setAttribute("data-receipt-pet-id", receipt.waitingPetId);
+      if (receipt.cardPath) status.append(" ", h("a", { href: receipt.cardPath, id: "fund-share-link" }, "Open shared card"));
+      return;
+    }
+    if (status.getAttribute("data-receipt-pet-id")) {
+      status.textContent = "";
+      status.removeAttribute("data-receipt-pet-id");
+    }
+  }
+
+  /** Update pet name, amount, button, form labels, and card sentence in the same click as the selection change. */
+  private commitVisiblePetChrome() {
+    const pet = this.currentWaitingPet();
+    if (!pet) return;
+    const name = document.getElementById("waiting-pet-name");
+    if (name) name.textContent = pet.name;
+    const card = document.getElementById("waiting-pet-card");
+    if (card) card.setAttribute("data-waiting-pet-id", pet.id);
+    const meta = document.getElementById("waiting-pet-meta");
+    if (meta) meta.textContent = `${formatAgeMonths(pet.ageMonths)} · ${pet.rescueName}`;
+    const photo = document.querySelector(".waiting-photo");
+    if (photo instanceof HTMLImageElement) {
+      photo.src = pet.photoUrl;
+      photo.alt = `${pet.name}, ${pet.species === 2 ? "cat" : "dog"}`;
+    }
+    const rate = document.getElementById("waiting-pet-rate");
+    if (rate) rate.textContent = waitRateSentence(pet.pWait100, Boolean(pet.fairnessSlot));
+    const goal = document.getElementById("waiting-pet-goal");
+    if (goal) {
+      goal.replaceChildren(h("strong", {}, `30 days of care: ${formatMoney(pet.goalCents)}. Funded so far: ${formatMoney(pet.fundedCents)}.`));
+    }
+    const progress = document.getElementById("waiting-progress");
+    if (progress) {
+      progress.setAttribute("aria-label", `30-day care funding for ${pet.name}`);
+      progress.setAttribute("aria-valuenow", String(pet.fundedCents));
+      progress.setAttribute("aria-valuemax", String(pet.goalCents));
+    }
+    const legend = document.querySelector("#fundraising-form legend");
+    if (legend) legend.textContent = `Support ${pet.name}'s 30-day care (simulated)`;
+    const submit = document.getElementById("fund-submit");
+    if (submit) submit.textContent = `Help feed ${pet.name} (demo)`;
+    const owner = this.startPetName.trim() || "My pet";
+    const line = document.getElementById("card-summary-line");
+    if (line) {
+      line.textContent = this.fundedWaitingPetIds.has(pet.id)
+        ? `${owner} is helping feed ${pet.name}.`
+        : `${owner} met ${pet.name}, who is still waiting.`;
+    }
+    const formHost = document.getElementById("card-form");
+    if (formHost) this.restoreGiftReceipt(formHost);
   }
 
   private async paintCard(preview: HTMLElement, restore?: { focusId?: string; announcePet?: boolean }) {
@@ -2022,6 +2189,7 @@ export class App {
                   "aria-pressed": p.id === this.startSelectedId ? "true" : "false",
                   "data-photo-id": p.id,
                   onClick: () => {
+                    if (this.cardIsLocked()) return;
                     // Single source of truth: the selected photo changes now, before any redraw.
                     this.startSelectedId = p.id;
                     this.syncPhotoSwitcher(preview);
@@ -2142,9 +2310,14 @@ export class App {
               class: "button button-quiet",
               id: "next-waiting-pet",
               onClick: () => {
+                if (this.cardIsLocked()) return;
                 if (this.waitingPets.length > 1) {
-                  // Single source of truth: the selected pet changes now, before any redraw.
+                  // Text, amount, and the confirm button change in this click. Only the card image waits for fonts/canvas.
                   this.waitingPetIndex = (this.waitingPetIndex + 1) % this.waitingPets.length;
+                  this.commitVisiblePetChrome();
+                  const live = document.getElementById("waiting-pet-live");
+                  const pet = this.currentWaitingPet();
+                  if (live && pet) live.textContent = `Now showing ${pet.name}.`;
                   this.requestCardRedraw(preview, { focusId: "next-waiting-pet", announcePet: true });
                 }
               },
@@ -2164,12 +2337,15 @@ export class App {
       await mountFundraisingForm(formHost, {
         waitingPet: activePet,
         current: () => this.currentCardPublishFields(),
+        busy: this.cardBusyApi(),
         onFunded: (update) => {
           // Record which pet received how much, then ask the single draw path to redraw.
           const gifted = this.waitingPets.find((pet) => pet.id === update.waitingPetId);
           if (gifted) gifted.fundedCents = update.fundedCents;
           if (useStart && !update.held) this.fundedWaitingPetIds.add(update.waitingPetId);
-          this.lastGiftReceipt = { text: update.receiptText, cardPath: update.cardPath };
+          this.lastGiftReceipt = { text: update.receiptText, cardPath: update.cardPath, waitingPetId: update.waitingPetId };
+          const formHostNow = document.getElementById("card-form");
+          if (formHostNow) this.restoreGiftReceipt(formHostNow);
           if (update.fundedCents >= update.goalCents) {
             this.waitingPets = selectWaitingOrder(this.waitingPets);
             this.waitingPetIndex = 0;
@@ -2184,6 +2360,7 @@ export class App {
               class: "button button-quiet",
               id: "publish-free-card",
               onClick: async () => {
+                if (this.cardIsLocked()) return;
                 pubBtn.setAttribute("disabled", "true");
                 const path = await publishWithoutGift();
                 const host = preview.querySelector("#skip-card-host") ?? skipHost;
@@ -2197,8 +2374,12 @@ export class App {
                     ),
                   );
                 } else {
-                  pubBtn.removeAttribute("disabled");
+                  host.append(
+                    h("p", { class: "warning", id: "publish-error", role: "alert" }, "Could not publish the share card. Try again."),
+                  );
+                  if (!this.cardIsLocked()) pubBtn.removeAttribute("disabled");
                 }
+                this.applyCardLock();
               },
             },
             "Publish free share link (no gift)",
@@ -2227,6 +2408,7 @@ export class App {
       if (live) live.textContent = `Now showing ${activePet.name}.`;
     }
     if (restore?.focusId) document.getElementById(restore.focusId)?.focus();
+    this.applyCardLock();
   }
 
   private portraitPage(): HTMLElement {

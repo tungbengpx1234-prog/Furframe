@@ -882,10 +882,11 @@ test("Claude review fixes: owner card sentence, donation switch, scoring failure
       await page.click("#fund-human");
       await page.click("#fund-submit");
       await page.waitFor("window.__heldRace === 1", 15000);
-      await page.click("#next-waiting-pet");
-      // Round 2 draws through one coalesced path: the pet B redraw runs after the held gift redraw finishes.
-      // Release the held fonts.ready, then require pet B to be the settled card and to stay there.
+      assert.equal(await page.eval<boolean>("Boolean(document.getElementById('next-waiting-pet')?.disabled)"), true, "pet switch stays locked while the gift redraw is held");
+      // Round 3 locks change-pet while the card is rendering. Release the held gift redraw, then switch to pet B.
       await page.eval("window.__resolveRace?.(); window.__restoreRace?.();");
+      await page.waitFor("document.getElementById('next-waiting-pet') && !document.getElementById('next-waiting-pet').disabled", 15000);
+      await page.click("#next-waiting-pet");
       await page.waitFor(`(() => {
         const n = document.getElementById('waiting-pet-name')?.textContent || '';
         const l = document.getElementById('card-summary-line')?.textContent || '';

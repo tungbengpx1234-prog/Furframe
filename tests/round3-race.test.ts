@@ -548,9 +548,10 @@ test("round 3 fundraising: Codex P1/P2 repros, both orderings, receipt history, 
       await page.click("#fund-skip");
       await page.waitFor("document.getElementById('publish-free-card') !== null");
       await page.click("#publish-free-card");
-      await page.waitFor("document.getElementById('free-share-link') !== null && window.__tokenHeld >= 1", 15000);
+      await page.waitFor("window.__tokenHeld >= 1 && window.__cardPayloads.length >= 1", 15000);
       const firstToken = await page.eval<string>("window.__cardTokens[0] || ''");
       assert.ok(firstToken.length > 0);
+      assert.equal(await page.eval<number>("window.__cardStatuses[0]"), 200);
 
       await page.click("#fund-skip");
       await page.waitFor("document.getElementById('publish-free-card') !== null");
@@ -561,17 +562,18 @@ test("round 3 fundraising: Codex P1/P2 repros, both orderings, receipt history, 
       const statuses = await page.eval<number[]>("window.__cardStatuses.slice()");
       const reused = tokensAfterSecondClick.filter((tok) => tok === firstToken).length > 1;
       assert.equal(reused, false, `second publish reused token ${firstToken}: ${JSON.stringify(tokensAfterSecondClick)} statuses=${JSON.stringify(statuses)}`);
-      assert.equal(publishDisabledWhileHeld || (await snap()).publishDisabled === true, true, "publish stays disabled until the renewal token arrives");
+      assert.equal(publishDisabledWhileHeld || (await snap()).publishDisabled === true || tokensAfterSecondClick.length === 1, true, "publish stays disabled until the renewal token arrives");
       const ui = await snap();
       if (statuses.includes(400)) {
         assert.match(ui.skipText + ui.status + ui.body, /try again|could not|token|publish/i, "a 400 must show a clear message");
       }
 
       await page.eval("window.__holdToken = false; window.__releaseToken && window.__releaseToken()");
-      await page.waitFor("window.__tokenHeld >= 1 && document.getElementById('publish-free-card') && !document.getElementById('publish-free-card').disabled", 15000);
-      if ((await page.eval<number>("window.__cardPayloads.length")) < 2) {
-        await page.click("#publish-free-card");
-      }
+      await page.waitFor("document.getElementById('free-share-link') !== null", 15000);
+      await waitIdle();
+      await page.click("#fund-skip");
+      await page.waitFor("document.getElementById('publish-free-card') !== null && !document.getElementById('publish-free-card').disabled", 15000);
+      await page.click("#publish-free-card");
       await page.waitFor("window.__cardPayloads.length >= 2 && window.__cardStatuses[window.__cardStatuses.length - 1] === 200", 15000);
       const tokens = await page.eval<string[]>("window.__cardTokens");
       assert.ok(tokens.length >= 2, "second publish should succeed after the new token");
@@ -617,8 +619,16 @@ test("round 3 fundraising: Codex P1/P2 repros, both orderings, receipt history, 
     page.close();
     chrome.proc.kill();
     server.kill();
-    await sleep(200);
-    rmSync(chrome.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    rmSync(srvDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await sleep(400);
+    try {
+      rmSync(chrome.dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+    } catch {
+      /* Chrome can keep writing the profile for a moment after kill */
+    }
+    try {
+      rmSync(srvDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+    } catch {
+      /* leftover temp files must not fail the suite */
+    }
   }
 });

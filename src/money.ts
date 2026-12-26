@@ -316,7 +316,7 @@ function labelFor(kind: "pledge" | "donation" | "card"): string {
 }
 
 
-import { donationPresetLabel, formatDaysForAmount, formatMoney, type WaitingPet } from "../shared/fundraising";
+import { donationPresetLabel, formatDaysForAmount, formatMoney, waitRateInTen, type WaitingPet } from "../shared/fundraising";
 
 export type FundraisingSubmitUpdate = {
   waitingPetId: string;
@@ -329,6 +329,22 @@ export type FundraisingSubmitUpdate = {
   cardPath: string | null;
   /** Exact receipt sentence shown in the form, naming the pet that received the gift. */
   receiptText: string;
+};
+
+export type CardBusyApi = {
+  begin: () => void;
+  end: () => void;
+  locked: () => boolean;
+};
+
+type FrozenCardFields = {
+  petName: string;
+  story: (withGift: boolean, pet: WaitingPet | null) => string;
+  appeal: number | null;
+  p30: number | null;
+  waitBand: string;
+  bitmap: ImageBitmap | null;
+  waitingPet: WaitingPet | null;
 };
 
 export async function mountFundraisingForm(
@@ -350,6 +366,7 @@ export async function mountFundraisingForm(
     };
     onFunded: (update: FundraisingSubmitUpdate) => void;
     onSkip: (publishWithoutGift: () => Promise<string | null>) => void;
+    busy?: CardBusyApi;
   },
 ): Promise<void> {
   host.replaceChildren(h("p", { class: "hint" }, "Loading the simulated support form…"));
@@ -497,42 +514,88 @@ export async function mountFundraisingForm(
     }
   };
 
-  const refreshCardToken = async () => {
-    if (browserLedger || pet.isLocal) return;
+  let cardTokenRefresh: Promise<boolean> | null = null;
+  let lastPublishError = "";
+
+  const freezeCardFields = (): FrozenCardFields => {
+    const now = options.current();
+    return {
+      petName: now.petName,
+      story: now.story,
+      appeal: now.appeal,
+      p30: now.p30,
+      waitBand: now.waitBand,
+      bitmap: now.bitmap,
+      waitingPet: now.waitingPet,
+    };
+  };
+
+  const refreshCardToken = async (): Promise<boolean> => {
+    if (browserLedger || pet.isLocal) {
+      tokenBox.cardForm = "browser-local";
+      return true;
+    }
     try {
       const res = await fetch("/api/form-token");
-      if (!res.ok) return;
+      if (!res.ok) {
+        lastPublishError = "Could not start a new publish. Try again.";
+        return false;
+      }
       const data = (await res.json()) as { id?: string };
-      if (data.id) tokenBox.cardForm = data.id;
+      if (!data.id) {
+        lastPublishError = "Could not start a new publish. Try again.";
+        return false;
+      }
+      tokenBox.cardForm = data.id;
+      lastPublishError = "";
+      return true;
     } catch {
-      /* the next publish can still retry after the user reopens the form */
+      lastPublishError = "Could not start a new publish. Check your connection and try again.";
+      return false;
     }
   };
 
-  const publishCardRecord = async (giftPet: WaitingPet | null): Promise<string | null> => {
-    // Read the photo (and, for a skip, the waiting pet) at the moment publish runs.
-    const now = options.current();
-    const storyPet = giftPet ?? now.waitingPet;
+  const ensureCardToken = async (): Promise<boolean> => {
+    if (cardTokenRefresh) {
+      const renewed = await cardTokenRefresh;
+      if (!renewed) return false;
+    }
+    return Boolean(tokenBox.cardForm);
+  };
+
+  const publishCardRecord = async (giftPet: WaitingPet | null, frozen: FrozenCardFields): Promise<string | null> => {
+    lastPublishError = "";
+    const storyPet = giftPet ?? frozen.waitingPet;
+    const waitBand = giftPet ? waitRateInTen(giftPet.pWait100).phrase : frozen.waitBand;
     const botToken = localCheck() ? (human.checked ? LOCAL_BOT_TOKEN : LOCAL_BOT_TOKEN) : tokenBox.turnstile;
-    const photoJpeg = now.bitmap ? await jpegDataUrl(now.bitmap) : null;
-    if (!photoJpeg) return null;
+    const photoJpeg = frozen.bitmap ? await jpegDataUrl(frozen.bitmap) : null;
+    if (!photoJpeg) {
+      lastPublishError = "Could not publish the share card. Try again.";
+      return null;
+    }
+    if (!(await ensureCardToken())) {
+      lastPublishError = lastPublishError || "The publish form is still starting. Try again in a moment.";
+      return null;
+    }
+    const usedToken = tokenBox.cardForm || "browser-local";
     const cardPayload: Record<string, unknown> = {
       kind: "card",
-      rescueId: (giftPet ?? now.waitingPet ?? pet).rescueId,
-      petName: now.petName,
+      rescueId: (giftPet ?? frozen.waitingPet ?? pet).rescueId,
+      petName: frozen.petName,
       displayName: nameInput.value,
-      story: now.story(Boolean(giftPet), storyPet),
-      appeal: now.appeal,
-      p30: now.p30,
-      waitBand: giftPet ? now.waitBand : now.waitBand,
+      story: frozen.story(Boolean(giftPet), storyPet),
+      appeal: frozen.appeal,
+      p30: frozen.p30,
+      waitBand,
       photoJpeg,
       waitingPetId: giftPet ? giftPet.id : null,
       turnstileToken: botToken || LOCAL_BOT_TOKEN,
-      formToken: tokenBox.cardForm || "browser-local",
+      formToken: usedToken,
       honeypot: honeypot.value,
     };
     if (browserLedger || pet.isLocal) {
       const saved = saveBrowserWrite(cardPayload as WriteBody, openedAt);
+      if (!saved.ok) lastPublishError = saved.error || "Could not publish the share card. Try again.";
       return saved.ok ? saved.path : null;
     }
     const res = await fetch("/api/cards", {
@@ -541,14 +604,34 @@ export async function mountFundraisingForm(
       body: JSON.stringify(cardPayload),
     });
     const data = (await res.json()) as SubmitResult;
-    // The card form token is single-use. The form is no longer rebuilt on every redraw, so fetch a fresh token.
-    void refreshCardToken();
-    if (!res.ok || !data.ok) return null;
+    tokenBox.cardForm = "";
+    options.busy?.begin();
+    cardTokenRefresh = refreshCardToken().finally(() => {
+      cardTokenRefresh = null;
+      options.busy?.end();
+    });
+    const renewed = await cardTokenRefresh;
+    if (!res.ok || !data.ok) {
+      lastPublishError = data.error || "Could not publish the share card. Try again.";
+      return null;
+    }
+    if (!renewed) {
+      lastPublishError = lastPublishError || "The share card was saved, but the next publish is not ready yet. Try again.";
+    }
     return data.path ?? null;
   };
 
   skipBtn.addEventListener("click", () => {
-    options.onSkip(() => publishCardRecord(null));
+    if (options.busy?.locked() || skipBtn.disabled) return;
+    options.onSkip(async () => {
+      if (options.busy?.locked()) return null;
+      options.busy?.begin();
+      try {
+        return await publishCardRecord(null, freezeCardFields());
+      } finally {
+        options.busy?.end();
+      }
+    });
   });
 
   const form = h(
@@ -586,10 +669,22 @@ export async function mountFundraisingForm(
   );
 
   const doSubmit = async () => {
-    // The pet that receives this gift is the pet selected when the user submits, not the pet from mount time.
-    const submitted = options.current();
-    const giftPet = submitted.waitingPet ?? pet;
+    if (options.busy?.locked() || submitBtn.disabled) return;
+    // Freeze the pet, amount inputs, photo, and wait band at click time. Later screen changes cannot retarget this gift.
+    const frozen = freezeCardFields();
+    const giftPet = frozen.waitingPet ?? pet;
+    const visibleName = (document.getElementById("waiting-pet-name")?.textContent || "").trim();
+    const buttonName = (submitBtn.textContent || "").replace(/^Help feed /, "").replace(/ \(demo\)$/, "").trim();
+    if (visibleName && giftPet.name !== visibleName) {
+      status.textContent = "The card is still updating. Wait until the pet on screen matches the button, then try again.";
+      return;
+    }
+    if (buttonName && giftPet.name !== buttonName) {
+      status.textContent = "The card is still updating. Wait until the pet on screen matches the button, then try again.";
+      return;
+    }
     status.textContent = "";
+    status.removeAttribute("data-receipt-pet-id");
     retryHost.replaceChildren();
     const botToken = localCheck() ? (human.checked ? LOCAL_BOT_TOKEN : "") : tokenBox.turnstile;
     if (!tokenBox.donationForm) {
@@ -611,12 +706,13 @@ export async function mountFundraisingForm(
       return;
     }
     submitBtn.disabled = true;
+    options.busy?.begin();
     try {
       const payload: Record<string, unknown> = {
         kind: "donation",
         amountCents,
         rescueId: giftPet.rescueId,
-        petName: submitted.petName,
+        petName: frozen.petName,
         displayName: nameInput.value,
         waitingPetId: giftPet.id,
         turnstileToken: botToken,
@@ -655,14 +751,17 @@ export async function mountFundraisingForm(
         showRetry(body.error || "Could not record the simulated gift.", () => void doSubmit());
         return;
       }
-      const cardPath = await publishCardRecord(body.held ? null : giftPet);
+      const cardPath = await publishCardRecord(body.held ? null : giftPet, frozen);
       const heldNote = body.held
         ? " It was held out of the totals (duplicate or too fast)."
-        : ` ${submitted.petName} is helping feed ${giftPet.name}.`;
+        : ` ${frozen.petName} is helping feed ${giftPet.name}.`;
       const receiptText = `Simulated receipt recorded. No money moved.${heldNote}`;
       status.textContent = receiptText;
+      status.setAttribute("data-receipt-pet-id", giftPet.id);
       if (cardPath) {
         status.append(" ", h("a", { href: cardPath, id: "fund-share-link" }, "Open shared card"));
+      } else if (lastPublishError) {
+        status.append(` ${lastPublishError}`);
       }
       options.onFunded({
         waitingPetId: giftPet.id,
@@ -681,7 +780,8 @@ export async function mountFundraisingForm(
         () => void doSubmit(),
       );
     } finally {
-      submitBtn.disabled = false;
+      options.busy?.end();
+      submitBtn.disabled = Boolean(options.busy?.locked());
     }
   };
 

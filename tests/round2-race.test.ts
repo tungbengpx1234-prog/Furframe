@@ -295,6 +295,15 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
 
   const snap = () => page.eval<Snap>(snapExpr);
 
+  const waitIdle = async () => {
+    await page.waitFor(`(() => {
+      const next = document.getElementById("next-waiting-pet");
+      const submit = document.getElementById("fund-submit");
+      const canvas = document.getElementById("card-canvas");
+      return Boolean(canvas && next && submit && !next.disabled && !submit.disabled);
+    })()`, 20000);
+  };
+
   const clickPhoto = (label: string) =>
     page.eval(`(() => {
       const btn = [...document.querySelectorAll("#card-photo-switcher button")].find((b) => (b.textContent || "").includes(${JSON.stringify(label)}));
@@ -305,6 +314,7 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
 
   const publishNewSkip = async () => {
     const before = await page.eval<number>("window.__cardPayloads.length");
+    await waitIdle();
     await page.click("#fund-skip");
     await page.waitFor("document.getElementById('publish-free-card') !== null");
     await page.click("#publish-free-card");
@@ -318,12 +328,13 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
   };
 
   const baselineJpeg = async (label: string) => {
+    await waitIdle();
     await clickPhoto(label);
     await page.waitFor(`(() => {
       const btn = [...document.querySelectorAll("#card-photo-switcher button")].find((b) => (b.textContent || "").includes(${JSON.stringify(label)}));
       return btn && btn.getAttribute("aria-pressed") === "true";
     })()`);
-    await sleep(250);
+    await waitIdle();
     return publishNewSkip();
   };
 
@@ -335,12 +346,13 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       const jpeg1 = await baselineJpeg("Photo #1");
       const jpeg2 = await baselineJpeg("Photo #2");
       assert.notEqual(jpeg1, jpeg2, "baseline photos must produce different JPEG payloads");
+      await waitIdle();
       await clickPhoto("Photo #1");
       await page.waitFor(`(() => {
         const btn = [...document.querySelectorAll("#card-photo-switcher button")].find((b) => (b.textContent || "").includes("Photo #1"));
         return btn && btn.getAttribute("aria-pressed") === "true" && document.getElementById("fund-submit");
       })()`);
-      await sleep(300);
+      await waitIdle();
       const photo1Canvas = (await snap()).canvas;
 
       await sleep(2100);
@@ -348,6 +360,11 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       await page.click("#fund-human");
       await page.click("#fund-submit");
       await page.waitFor("window.__checkoutHeld === 1", 15000);
+      assert.equal(await page.eval<boolean>("Boolean(document.querySelector('#card-photo-switcher button')?.disabled)"), true, "photo switch stays locked while checkout is in flight");
+
+      await page.eval("window.__holdCheckout = false; window.__releaseCheckout && window.__releaseCheckout()");
+      await page.waitFor("(document.getElementById('fund-status')?.textContent || '').includes('Simulated receipt')", 15000);
+      await waitIdle();
 
       await page.eval("window.__fontArmed = true");
       assert.equal(await clickPhoto("Photo #2"), true);
@@ -355,14 +372,12 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       const pressedWhileHeld = await page.eval<string>(`[...document.querySelectorAll("#card-photo-switcher button")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => (b.textContent || "").trim()).join("|")`);
       assert.match(pressedWhileHeld, /Photo #2/, "selected photo must update immediately on click");
 
-      await page.eval("window.__holdCheckout = false; window.__releaseCheckout && window.__releaseCheckout()");
-      await sleep(500);
       await page.eval("window.__releaseFont && window.__releaseFont(); window.__restoreFont && window.__restoreFont()");
       await page.waitFor(`(() => {
         const btn = [...document.querySelectorAll("#card-photo-switcher button")].find((b) => (b.textContent || "").includes("Photo #2"));
         return btn && btn.getAttribute("aria-pressed") === "true" && document.getElementById("fund-status") && (document.getElementById("fund-status").textContent || "").includes("Simulated receipt");
       })()`, 15000);
-      await sleep(600);
+      await waitIdle();
       const after = await snap();
       assert.match(after.pressed, /Photo #2/, "switcher must show Photo2");
       assert.notEqual(after.canvas, photo1Canvas, "canvas must not stay on Photo1");
@@ -380,8 +395,9 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       await openCard();
       await installHolds();
       const jpeg2 = await baselineJpeg("Photo #2");
+      await waitIdle();
       await clickPhoto("Photo #1");
-      await sleep(400);
+      await waitIdle();
       const photo1Canvas = (await snap()).canvas;
 
       await sleep(2100);
@@ -389,6 +405,10 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       await page.click("#fund-human");
       await page.click("#fund-submit");
       await page.waitFor("window.__checkoutHeld === 1", 15000);
+      assert.equal(await page.eval<boolean>("Boolean(document.querySelector('#card-photo-switcher button')?.disabled)"), true, "photo switch stays locked while checkout is in flight");
+      await page.eval("window.__holdCheckout = false; window.__releaseCheckout && window.__releaseCheckout()");
+      await page.waitFor("(document.getElementById('fund-status')?.textContent || '').includes('Simulated receipt')", 15000);
+      await waitIdle();
 
       await page.eval("window.__fontArmed = true");
       assert.equal(await clickPhoto("Photo #2"), true);
@@ -399,9 +419,7 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
         const canvas = document.getElementById("card-canvas");
         return btn && btn.getAttribute("aria-pressed") === "true" && canvas && canvas.toDataURL() !== ${JSON.stringify(photo1Canvas)};
       })()`, 15000);
-      await page.eval("window.__holdCheckout = false; window.__releaseCheckout && window.__releaseCheckout()");
-      await page.waitFor("(document.getElementById('fund-status')?.textContent || '').includes('Simulated receipt')", 15000);
-      await sleep(600);
+      await waitIdle();
       const after = await snap();
       assert.match(after.pressed, /Photo #2/);
       assert.notEqual(after.canvas, photo1Canvas);
@@ -422,22 +440,24 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       await page.click("#fund-submit");
       await page.waitFor("window.__checkoutHeld === 1", 15000);
       const giftedId = await page.eval<string>("window.__checkoutBodies[0]?.waitingPetId || ''");
+      assert.equal(await page.eval<boolean>("Boolean(document.getElementById('next-waiting-pet')?.disabled)"), true, "pet switch stays locked while checkout is in flight");
+
+      await page.eval("window.__holdCheckout = false; window.__releaseCheckout && window.__releaseCheckout()");
+      await page.waitFor("(document.getElementById('fund-status')?.textContent || '').includes('Simulated receipt')", 15000);
+      await waitIdle();
 
       await page.eval("window.__fontArmed = true");
       await page.click("#next-waiting-pet");
       await page.waitFor("window.__fontHeld === 1", 15000);
-
-      await page.eval("window.__holdCheckout = false; window.__releaseCheckout && window.__releaseCheckout()");
-      await sleep(500);
       await page.eval("window.__releaseFont && window.__releaseFont(); window.__restoreFont && window.__restoreFont()");
-      await page.waitFor(`(document.getElementById('waiting-pet-name')?.textContent || '') !== ${JSON.stringify(petA)} && (document.getElementById('fund-status')?.textContent || '').includes('Simulated receipt')`, 15000);
-      await sleep(600);
+      await page.waitFor(`(document.getElementById('waiting-pet-name')?.textContent || '') !== ${JSON.stringify(petA)}`, 15000);
+      await waitIdle();
       const after = await snap();
       assert.notEqual(after.pet, petA, "pet switch must not be cancelled by the old checkout");
       assert.ok(after.line.includes(after.pet), `card sentence should name the displayed pet ${after.pet}: ${after.line}`);
       assert.ok(after.aria.includes(after.line));
       assert.ok(after.legend.includes(after.pet) || after.submit.includes(after.pet), `form should belong to ${after.pet}: ${after.legend} / ${after.submit}`);
-      assert.ok(after.status.includes(petA), `receipt must name the pet that received the gift (${petA}): ${after.status}`);
+      assert.equal((after.status || "").includes(petA), false, `receipt for ${petA} stays hidden on another pet's screen: ${after.status}`);
       assert.equal(giftedId.length > 0, true);
       assert.notEqual(after.petId, giftedId, "displayed pet should be the newly selected pet");
     });
@@ -452,6 +472,10 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       await page.click("#fund-human");
       await page.click("#fund-submit");
       await page.waitFor("window.__checkoutHeld === 1", 15000);
+      assert.equal(await page.eval<boolean>("Boolean(document.getElementById('next-waiting-pet')?.disabled)"), true, "pet switch stays locked while checkout is in flight");
+      await page.eval("window.__holdCheckout = false; window.__releaseCheckout && window.__releaseCheckout()");
+      await page.waitFor("(document.getElementById('fund-status')?.textContent || '').includes('Simulated receipt')", 15000);
+      await waitIdle();
 
       await page.eval("window.__fontArmed = true");
       await page.click("#next-waiting-pet");
@@ -459,18 +483,11 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       await page.eval("window.__releaseFont && window.__releaseFont(); window.__restoreFont && window.__restoreFont()");
       await page.waitFor(`(document.getElementById('waiting-pet-name')?.textContent || '') !== ${JSON.stringify(petA)}`, 15000);
       const petB = (await page.text("#waiting-pet-name")) || "";
-      await page.eval("window.__holdCheckout = false; window.__releaseCheckout && window.__releaseCheckout()");
-      try {
-        await page.waitFor("(document.getElementById('fund-status')?.textContent || '').includes('Simulated receipt')", 8000);
-      } catch (e) {
-        console.log("DEBUGPET", await page.eval("JSON.stringify({last: window.__lastWrite, snap: " + snapExpr + ", held: window.__checkoutHeld})"));
-        throw e;
-      }
-      await sleep(600);
+      await waitIdle();
       const after = await snap();
       assert.equal(after.pet, petB, "later checkout must not switch the screen back");
       assert.ok(after.line.includes(petB), after.line);
-      assert.ok(after.status.includes(petA), `receipt must name ${petA}: ${after.status}`);
+      assert.equal((after.status || "").includes(petA), false, `receipt for ${petA} stays hidden on ${petB}: ${after.status}`);
       assert.ok(after.legend.includes(petB) || after.submit.includes(petB), after.legend);
     });
 
@@ -489,10 +506,12 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
         console.log("DEBUGREG", await page.eval("JSON.stringify({last: window.__lastWrite, status: document.getElementById('fund-status')?.textContent, submit: document.getElementById('fund-submit')?.outerHTML, human: document.getElementById('fund-human')?.checked})"));
         throw e;
       }
-      await page.click("#next-waiting-pet");
+      assert.equal(await page.eval<boolean>("Boolean(document.getElementById('next-waiting-pet')?.disabled)"), true, "pet switch stays locked while the gift card is redrawing");
       await page.eval("window.__releaseFont && window.__releaseFont(); window.__restoreFont && window.__restoreFont()");
+      await waitIdle();
+      await page.click("#next-waiting-pet");
       await page.waitFor(`(document.getElementById('waiting-pet-name')?.textContent || '') !== ${JSON.stringify(petA)}`, 15000);
-      await sleep(500);
+      await waitIdle();
       const petB = (await page.text("#waiting-pet-name")) || "";
       const lineB = (await page.text("#card-summary-line")) || "";
       assert.ok(lineB.includes(petB), lineB);
@@ -514,8 +533,9 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       assert.equal(afterNow - beforeNow, 300, `double-click must record one $3 gift, delta ${afterNow - beforeNow}`);
 
       // Gift, then choose a new photo while the gift redraw is held.
+      await waitIdle();
       await clickPhoto("Photo #1");
-      await sleep(400);
+      await waitIdle();
       const canvas1 = (await snap()).canvas;
       await installHolds();
       await page.eval("window.__fontArmed = true; window.__fontHeld = 0");
@@ -523,8 +543,10 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
       await page.eval(`(() => { const box = document.getElementById("fund-human"); if (box && !box.checked) box.click(); })()`);
       await page.click("#fund-submit");
       await page.waitFor("window.__fontHeld === 1", 15000);
-      assert.equal(await clickPhoto("Photo #2"), true);
+      assert.equal(await page.eval<boolean>("Boolean(document.querySelector('#card-photo-switcher button')?.disabled)"), true, "photo switch stays locked while the gift card is redrawing");
       await page.eval("window.__releaseFont && window.__releaseFont(); window.__restoreFont && window.__restoreFont()");
+      await waitIdle();
+      assert.equal(await clickPhoto("Photo #2"), true);
       await page.waitFor(`(() => {
         const btn = [...document.querySelectorAll("#card-photo-switcher button")].find((b) => (b.textContent || "").includes("Photo #2"));
         const canvas = document.getElementById("card-canvas");
@@ -540,8 +562,16 @@ test("round 2 card race: both completion orders for photo and pet switches, publ
     page.close();
     chrome.proc.kill();
     server.kill();
-    await sleep(200);
-    rmSync(chrome.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    rmSync(srvDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await sleep(400);
+    try {
+      rmSync(chrome.dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+    } catch {
+      /* Chrome can keep writing the profile for a moment after kill */
+    }
+    try {
+      rmSync(srvDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+    } catch {
+      /* leftover temp files must not fail the suite */
+    }
   }
 });

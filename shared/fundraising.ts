@@ -7,8 +7,8 @@ export const BENCHMARK_STATS = {
   top20AgeRuleBestTieBreakPct: 31.6,
   top20RandomPct: 20.0,
   pick1In5ModelPct: 52.5,
-  /** THIET_KE_LUONG.md currently cites 38.6% (exact expectation 38.7% pending Claude confirmation — 1-line update here). */
-  pick1In5AgeRulePct: 38.6,
+  /** Exact 1-in-5 fold-matched expectation: age rule 38.7%. */
+  pick1In5AgeRulePct: 38.7,
   pick1In5RandomPct: 28.0,
   recallAge0To2Pct: 17.8,
   recallAge24To59Pct: 67.6,

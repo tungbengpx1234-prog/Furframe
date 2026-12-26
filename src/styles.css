@@ -65,6 +65,20 @@ a:hover { color: var(--forest); }
   display: grid; place-items: center;
   background: var(--forest); color: var(--paper); font-size: 0.95rem;
 }
+.nav-toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--forest);
+  background: transparent;
+  color: var(--forest);
+  font-weight: 600;
+  cursor: pointer;
+}
+.nav-toggle:hover { background: var(--forest); color: white; }
 .nav { display: flex; flex-wrap: wrap; gap: 6px; }
 .nav-link {
   text-decoration: none;
@@ -76,6 +90,20 @@ a:hover { color: var(--forest); }
   align-items: center;
 }
 .nav-link.is-current, .nav-link:hover { background: #efe4d2; }
+@media (max-width: 640px) {
+  .top { padding: 10px 14px; gap: 8px 12px; }
+  .nav-toggle { display: inline-flex; }
+  .nav {
+    display: none;
+    width: 100%;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .nav.is-open { display: flex; }
+  .nav-link { width: 100%; }
+}
 main { width: min(1120px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 64px; }
 h1, h2, h3 { font-family: Fraunces, Georgia, serif; font-weight: 600; line-height: 1.15; }
 h1 { font-size: clamp(2rem, 4vw, 3.4rem); margin: 0 0 12px; }
@@ -154,6 +182,8 @@ button.button-quiet:hover, a.button-quiet:hover { background: var(--forest); col
 .prose li { margin: 6px 0; }
 .foot { border-top: 1px solid var(--line); padding: 24px 20px 40px; color: var(--muted); }
 .page-head { margin-bottom: 16px; }
+:focus:not(:focus-visible) { outline: none; }
+h1[tabindex="-1"]:focus { outline: none; }
 :focus-visible { outline: 3px solid var(--clay-2); outline-offset: 2px; }
 @media (max-width: 720px) {
   .score { font-size: 3.2rem; }
@@ -309,13 +339,13 @@ button.button-quiet:hover, a.button-quiet:hover { background: var(--forest); col
   .split { grid-template-columns: 1fr; }
 }
 
-/* Keep pet heads visible: show the whole photo inside its frame instead of a center crop. */
+/* Keep pet heads visible: show the whole photo centered inside its frame instead of a center crop or top-pin. */
 .start-shot img,
 .waiting-photo,
 .rescue-item img,
 .shot img {
   object-fit: contain;
-  object-position: center top;
+  object-position: center;
 }
 .fund-other-wrap[hidden] { display: none; }
 #card-photo-switcher button {
@@ -326,7 +356,7 @@ button.button-quiet:hover, a.button-quiet:hover { background: var(--forest); col
   width: 48px;
   height: 48px;
   object-fit: contain;
-  object-position: center top;
+  object-position: center;
   border-radius: 10px;
   background: #efe4d2;
 }

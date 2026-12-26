@@ -22,29 +22,54 @@ function contain(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, x: number, 
   ctx.drawImage(bitmap, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
 }
 
+function fitFont(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  startPx: number,
+  minPx: number,
+  family: string,
+  weight = 600,
+) {
+  let size = startPx;
+  while (size > minPx) {
+    ctx.font = `${weight} ${size}px ${family}`;
+    if (ctx.measureText(text).width <= maxWidth) return;
+    size -= 4;
+  }
+  ctx.font = `${weight} ${minPx}px ${family}`;
+}
+
 function wrap(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, maxWidth: number, lineHeight: number, maxLines: number) {
-  const words = text.split(/\s+/);
+  const words = text.split(/\s+/).filter(Boolean);
   let line = "";
   let lines = 0;
-  for (const word of words) {
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
     const next = line ? `${line} ${word}` : word;
     if (ctx.measureText(next).width > maxWidth && line) {
-      ctx.fillText(line, x, y);
+      if (lines >= maxLines - 1) {
+        ctx.fillText(`${line}…`, x, y, maxWidth);
+        return;
+      }
+      ctx.fillText(line, x, y, maxWidth);
       y += lineHeight;
       lines += 1;
       line = word;
-      if (lines >= maxLines - 1) break;
-    } else line = next;
+    } else {
+      line = next;
+    }
   }
-  if (line && lines < maxLines) ctx.fillText(line, x, y);
+  if (line && lines < maxLines) ctx.fillText(line, x, y, maxWidth);
 }
 
 export async function fontsReady() {
   await document.fonts.ready;
   await Promise.all([
-    document.fonts.load("600 64px Fraunces"),
-    document.fonts.load("500 28px Fraunces"),
-    document.fonts.load("600 24px 'Source Sans 3'"),
+    document.fonts.load("600 84px Fraunces"),
+    document.fonts.load("500 42px Fraunces"),
+    document.fonts.load("600 56px 'Source Sans 3'"),
+    document.fonts.load("600 30px 'Source Sans 3'"),
   ]).catch(() => undefined);
 }
 
@@ -128,30 +153,32 @@ export async function drawAdoptionCard(input: AdoptionCardText & { bitmap: Image
   ctx.fillStyle = "#1e3a2f";
   ctx.fillRect(0, 760, 1080, 590);
   ctx.fillStyle = "#f3ecdf";
-  ctx.font = "600 72px Fraunces, Georgia, serif";
   const lines = adoptionCardLines(input);
   if (input.ownerLine) {
-    ctx.fillText(lines.name, 64, 880);
-    ctx.font = "400 40px 'Source Sans 3', sans-serif";
-    wrap(ctx, input.ownerLine, 64, 970, 950, 54, 3);
-    ctx.font = "600 22px 'Source Sans 3', sans-serif";
+    fitFont(ctx, lines.name, 952, 84, 56, "Fraunces, Georgia, serif", 600);
+    ctx.fillText(lines.name, 64, 878, 952);
+    ctx.font = "600 56px 'Source Sans 3', sans-serif";
+    wrap(ctx, input.ownerLine, 64, 984, 952, 70, 3);
+    ctx.font = "600 30px 'Source Sans 3', sans-serif";
     ctx.fillStyle = "#f6efe4";
-    ctx.fillText(lines.footer, 64, 1280);
+    ctx.fillText(lines.footer, 64, 1290, 952);
     node.setAttribute("role", "img");
     node.setAttribute("aria-label", adoptionCardLabel(input));
     return node;
   }
-  ctx.fillText(lines.name, 64, 860);
-  ctx.font = "600 28px 'Source Sans 3', sans-serif";
-  ctx.fillText(lines.appeal, 64, 930);
-  ctx.fillText(lines.chance, 64, 976);
-  ctx.font = "400 26px 'Source Sans 3', sans-serif";
-  ctx.fillText(lines.wait, 64, 1024);
-  ctx.font = "400 30px 'Source Sans 3', sans-serif";
-  wrap(ctx, lines.story, 64, 1090, 940, 40, 3);
-  ctx.font = "600 22px 'Source Sans 3', sans-serif";
+  fitFont(ctx, lines.name, 952, 80, 56, "Fraunces, Georgia, serif", 600);
+  ctx.fillText(lines.name, 64, 862, 952);
+  ctx.font = "600 40px 'Source Sans 3', sans-serif";
+  ctx.fillText(lines.appeal, 64, 932, 952);
+  ctx.font = "600 38px 'Source Sans 3', sans-serif";
+  ctx.fillText(lines.chance, 64, 986, 952);
+  ctx.font = "400 34px 'Source Sans 3', sans-serif";
+  ctx.fillText(lines.wait, 64, 1038, 952);
+  ctx.font = "400 36px 'Source Sans 3', sans-serif";
+  wrap(ctx, lines.story, 64, 1100, 952, 46, 3);
+  ctx.font = "600 30px 'Source Sans 3', sans-serif";
   ctx.fillStyle = "#f6efe4";
-  ctx.fillText(lines.footer, 64, 1280);
+  ctx.fillText(lines.footer, 64, 1290, 952);
   node.setAttribute("role", "img");
   node.setAttribute("aria-label", adoptionCardLabel(input));
   return node;

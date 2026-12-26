@@ -791,6 +791,121 @@ test("Claude review fixes: owner card sentence, donation switch, scoring failure
       await page.click("#fund-share-link");
       await page.waitFor("location.pathname.startsWith('/c/') && document.getElementById('share-helping-line') !== null", 15000);
       assert.equal(await page.text("#share-helping-line"), "Milo is helping feed Tessa");
+      const shareBody = await page.eval<string>("document.getElementById('main')?.innerText || ''");
+      assert.doesNotMatch(shareBody, /is meeting/i, "Share page after donating must not show 'is meeting' copy");
+    });
+
+    await t.test("390px nav collapses to 1-row Menu, no red focus ring on load, thumbnails centered, and cardRenderSeq blocks fonts.ready overwrite race", async () => {
+      await page.send("Emulation.setDeviceMetricsOverride", {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: true,
+      });
+      await go("/");
+      const home = await page.eval<{
+        headerH: number;
+        navDisplay: string;
+        toggleVisible: boolean;
+        activeTag: string;
+        h1Outline: string;
+        overflow: number;
+      }>(`(() => {
+        const header = document.querySelector("header.top");
+        const nav = document.getElementById("primary-nav");
+        const toggle = document.getElementById("nav-toggle");
+        const h1 = document.querySelector("h1");
+        return {
+          headerH: header ? Math.round(header.getBoundingClientRect().height) : -1,
+          navDisplay: nav ? getComputedStyle(nav).display : "",
+          toggleVisible: toggle ? getComputedStyle(toggle).display !== "none" : false,
+          activeTag: document.activeElement?.tagName || "",
+          h1Outline: h1 ? getComputedStyle(h1).outlineStyle : "",
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      })()`);
+      assert.ok(home.headerH <= 72, "Mobile header must be 1 row, got " + home.headerH);
+      assert.equal(home.navDisplay, "none");
+      assert.equal(home.toggleVisible, true);
+      assert.equal(home.activeTag, "H1");
+      assert.equal(home.h1Outline, "none");
+      assert.ok(home.overflow <= 0, "0 horizontal overflow on 390px Home");
+
+      // Toggle mobile menu open & navigate to /start
+      await page.click("#nav-toggle");
+      assert.equal(await page.attr("#nav-toggle", "aria-expanded"), "true");
+      await page.click('#primary-nav a[href="/start"]');
+      await page.waitFor("location.pathname === '/start' && document.getElementById('start-pet-name') !== null", 15000);
+      await setName("Milo");
+      await page.setFiles("#start-file-input", photos);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await page.waitFor(
+          "(document.getElementById('start-gap-label') !== null && !document.getElementById('start-continue')?.disabled) || document.getElementById('start-retry') !== null",
+          90000,
+        );
+        if (!(await page.eval<boolean>("document.getElementById('start-retry') !== null"))) break;
+        await page.click("#start-retry");
+        await sleep(300);
+      }
+      await page.click("#start-continue");
+      await page.waitFor("location.pathname === '/card' && document.getElementById('card-canvas') && document.getElementById('fund-submit')");
+
+      // Thumbnails centered with object-fit: contain
+      const thumbPos = await page.eval<{ waitPos: string; switchPos: string }>(`(() => ({
+        waitPos: getComputedStyle(document.querySelector(".waiting-photo")).objectPosition,
+        switchPos: getComputedStyle(document.querySelector(".switcher-thumb")).objectPosition,
+      }))()`);
+      assert.equal(thumbPos.waitPos, "50% 50%");
+      assert.equal(thumbPos.switchPos, "50% 50%");
+
+      // Exact Codex race: hold document.fonts.ready on pet A donate, switch to pet B, then resolve pet A
+      const petA = (await page.text("#waiting-pet-name")) || "";
+      await page.eval(`(() => {
+        const origDesc = Object.getOwnPropertyDescriptor(FontFaceSet.prototype, "ready");
+        let holdOnce = true;
+        window.__heldRace = 0;
+        window.__resolveRace = null;
+        window.__restoreRace = () => { if (origDesc) Object.defineProperty(document.fonts, "ready", origDesc); };
+        Object.defineProperty(document.fonts, "ready", {
+          configurable: true,
+          get() {
+            if (holdOnce) {
+              holdOnce = false;
+              window.__heldRace += 1;
+              return new Promise((r) => { window.__resolveRace = () => r(document.fonts); });
+            }
+            return Promise.resolve(document.fonts);
+          },
+        });
+      })()`);
+      await sleep(2100);
+      await page.click("#fund-human");
+      await page.click("#fund-submit");
+      await page.waitFor("window.__heldRace === 1", 15000);
+      await page.click("#next-waiting-pet");
+      await page.waitFor(`(() => {
+        const n = document.getElementById('waiting-pet-name')?.textContent || '';
+        const l = document.getElementById('card-summary-line')?.textContent || '';
+        return n && n !== ${JSON.stringify(petA)} && l.includes('Milo met ' + n + ', who is still waiting.');
+      })()`, 15000);
+      const beforeResolve = await page.eval<{ petB: string; line: string; aria: string; href: string; now: string }>(`(() => ({
+        petB: document.getElementById('waiting-pet-name')?.textContent || '',
+        line: document.getElementById('card-summary-line')?.textContent || '',
+        aria: document.getElementById('card-canvas')?.getAttribute('aria-label') || '',
+        href: document.getElementById('card-download')?.getAttribute('href') || '',
+        now: document.getElementById('waiting-progress')?.getAttribute('aria-valuenow') || '',
+      }))()`);
+      await page.eval("window.__resolveRace?.(); window.__restoreRace?.();");
+      await sleep(400);
+      const afterResolve = await page.eval<{ petB: string; line: string; aria: string; href: string; now: string }>(`(() => ({
+        petB: document.getElementById('waiting-pet-name')?.textContent || '',
+        line: document.getElementById('card-summary-line')?.textContent || '',
+        aria: document.getElementById('card-canvas')?.getAttribute('aria-label') || '',
+        href: document.getElementById('card-download')?.getAttribute('href') || '',
+        now: document.getElementById('waiting-progress')?.getAttribute('aria-valuenow') || '',
+      }))()`);
+      assert.deepEqual(afterResolve, beforeResolve, "Stale pet A fonts.ready resolution must not overwrite pet B");
+      assert.equal(afterResolve.now, "0");
     });
   } finally {
     page.close();

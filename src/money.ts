@@ -333,7 +333,7 @@ export async function mountFundraisingForm(
   options: {
     waitingPet: WaitingPet;
     petName: () => string;
-    story: () => string;
+    story: (withGift?: boolean) => string;
     appeal: () => number | null;
     p30: () => number | null;
     waitBand: () => string;
@@ -496,7 +496,7 @@ export async function mountFundraisingForm(
       rescueId: pet.rescueId,
       petName: options.petName(),
       displayName: nameInput.value,
-      story: options.story(),
+      story: options.story(Boolean(waitingPetId)),
       appeal: options.appeal(),
       p30: options.p30(),
       waitBand: options.waitBand(),

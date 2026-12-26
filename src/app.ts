@@ -7,6 +7,8 @@ import {
   photoGeometryNotes,
   type FlagTip,
   type ListingInput,
+  type LitePhoto,
+  type Prep,
 } from "../shared/scoring";
 import { h, pct, points } from "./dom";
 import { decodeImage, jpegDataUrl, tensorFromBitmap } from "./ml/images";
@@ -26,6 +28,35 @@ import { adoptionCardLabel, adoptionCardLines, drawAdoptionCard, drawEnhanced, d
 import { CREDITS, SAMPLES, type Sample } from "./samples";
 
 type Decoded = Awaited<ReturnType<typeof decodeImage>>;
+
+/** Scoring engine used by `App.score()`. Tests replace this to pause mid-flight. */
+export type ScoreEngine = {
+  loadPrep: () => Promise<Prep>;
+  scoreLite: (tensor: Float32Array) => Promise<PhotoRead>;
+  scorePro: (tensor: Float32Array) => Promise<PhotoRead>;
+  scoreAdoption: (listing: ListingInput, photo: LitePhoto | null) => Promise<Outlook>;
+  runWhatIfs: (
+    listing: ListingInput,
+    photo: LitePhoto | null,
+    photos: LitePhoto[],
+    coverIndex: number,
+    baseP30: number,
+  ) => Promise<{ title: string; detail: string; p30: number; delta: number }[]>;
+};
+
+const defaultScoreEngine: ScoreEngine = { loadPrep, scoreLite, scorePro, scoreAdoption, runWhatIfs };
+let scoreEngine: ScoreEngine = defaultScoreEngine;
+
+/** Test-only: swap the scoring engine. Pass `null` to restore the real models. */
+export function setScoreEngineForTests(engine: ScoreEngine | null) {
+  scoreEngine = engine ?? defaultScoreEngine;
+}
+
+/** Optional test hook so a browser or unit test can pause a scoring stage. */
+async function holdScoreStage(stage: string) {
+  const hold = (globalThis as { __furframeScoreHold?: (stage: string) => void | Promise<void> }).__furframeScoreHold;
+  if (typeof hold === "function") await hold(stage);
+}
 
 const STALE_MESSAGE =
   "The cover photo, the photos, or the listing changed after the last score. The earlier score is no longer attached to this cover. Score again on this device to see the new result.";
@@ -108,6 +139,8 @@ export class App {
   previous: Result | null = null;
   busy = false;
   status = "Add a photo, or try a sample. Scoring runs on this device.";
+  /** Monotonic generation for in-flight `score()` calls. A newer run or a finished stale run must not stamp a new key. */
+  private scoreGen = 0;
   /** Photos, cover, listing, and mode exactly as they were when `result` was computed. */
   private scoredKey: string | null = null;
   /** Listing exactly as it was when `result` was computed, to tell listing edits apart from photo changes. */
@@ -769,54 +802,79 @@ export class App {
     const button = document.getElementById("score-button");
     if (button instanceof HTMLButtonElement) button.disabled = true;
     if (this.result) this.previous = this.result;
+
+    // Snapshot everything this pass describes BEFORE the first await. Mid-flight
+    // cover, photo, listing, or mode edits must not rewrite these inputs, and
+    // the finished result must keep this key rather than the post-await state.
+    const gen = ++this.scoreGen;
+    const snapKey = this.stateKey();
+    const snapListingJson = JSON.stringify(this.listing);
+    const snapPhotosKey = this.photoKey();
+    const snapListing: ListingInput = { ...this.listing };
+    const snapPhotos = this.photos.slice();
+    const snapCoverIndex = this.cover;
+    const snapCover = snapPhotos[snapCoverIndex] ?? null;
+    const snapPro = this.pro;
+    const stillThisRun = () => this.scoreGen === gen;
+    const stillCurrent = () => stillThisRun() && this.stateKey() === snapKey;
+
     try {
-      const prep = await loadPrep();
+      await holdScoreStage("loadPrep");
+      const prep = await scoreEngine.loadPrep();
+      if (!stillThisRun()) return;
       const photoScores: PhotoScore[] = [];
-      if (this.photos.length) {
+      if (snapPhotos.length) {
         this.setStatus("Loading the fast photo model, about 5.6 MB, if it is not cached.");
-        for (let i = 0; i < this.photos.length; i++) {
-          this.setStatus(`Scoring photo ${i + 1} of ${this.photos.length}…`);
-          photoScores.push({ id: this.photos[i]!.id, lite: await scoreLite(this.photos[i]!.tensor) });
+        for (let i = 0; i < snapPhotos.length; i++) {
+          this.setStatus(`Scoring photo ${i + 1} of ${snapPhotos.length}…`);
+          await holdScoreStage("scoreLite");
+          photoScores.push({ id: snapPhotos[i]!.id, lite: await scoreEngine.scoreLite(snapPhotos[i]!.tensor) });
+          if (!stillThisRun()) return;
         }
       }
-      const coverScore = photoScores[this.cover] ?? null;
+      const coverScore = photoScores[snapCoverIndex] ?? null;
       const litePhoto = coverScore
         ? { appeal: coverScore.lite.appeal, flags: coverScore.lite.flags, petProb: coverScore.lite.petProb }
         : null;
       this.setStatus("Scoring adoption…");
-      const outlook = await scoreAdoption(this.listing, litePhoto);
+      await holdScoreStage("scoreAdoption");
+      const outlook = await scoreEngine.scoreAdoption(snapListing, litePhoto);
+      if (!stillThisRun()) return;
       const litePhotos = photoScores.map((score) => ({
         appeal: score.lite.appeal,
         flags: score.lite.flags,
         petProb: score.lite.petProb,
       }));
-      const whatIfs = await runWhatIfs(this.listing, litePhoto, litePhotos, this.cover, outlook.p30);
-      if (this.pro && this.photos.length) {
+      await holdScoreStage("runWhatIfs");
+      const whatIfs = await scoreEngine.runWhatIfs(snapListing, litePhoto, litePhotos, snapCoverIndex, outlook.p30);
+      if (!stillThisRun()) return;
+      if (snapPro && snapPhotos.length) {
         this.setStatus("Loading the precise model, about 22 MB…");
-        for (let i = 0; i < this.photos.length; i++) {
-          this.setStatus(`Precise model, photo ${i + 1} of ${this.photos.length}…`);
-          photoScores[i]!.pro = await scorePro(this.photos[i]!.tensor);
+        for (let i = 0; i < snapPhotos.length; i++) {
+          this.setStatus(`Precise model, photo ${i + 1} of ${snapPhotos.length}…`);
+          await holdScoreStage("scorePro");
+          photoScores[i]!.pro = await scoreEngine.scorePro(snapPhotos[i]!.tensor);
+          if (!stillThisRun()) return;
         }
       }
-      const shown = this.pro && coverScore?.pro ? coverScore.pro : coverScore?.lite ?? null;
-      const cover = this.photos[this.cover] ?? null;
+      const shown = snapPro && coverScore?.pro ? coverScore.pro : coverScore?.lite ?? null;
       const notes = [
-        ...(cover ? photoGeometryNotes(cover.width, cover.height) : ["No photo. Image features are missing, which the adoption model accepts."]),
+        ...(snapCover ? photoGeometryNotes(snapCover.width, snapCover.height) : ["No photo. Image features are missing, which the adoption model accepts."]),
         ...(shown ? flagNotes(prep.image_models.flag_order, shown.flags) : []),
       ];
-      const latin = nonLatinNote(this.listing.description);
+      const latin = nonLatinNote(snapListing.description);
       if (latin) notes.push(latin);
-      if (descWords(this.listing.description) < 8) {
+      if (descWords(snapListing.description) < 8) {
         notes.push("The description is very short. The adoption model uses the wording. Write a few honest sentences and rescore.");
       }
-      if (this.listing.state === DEFAULT_STATE) {
+      if (snapListing.state === DEFAULT_STATE) {
         notes.push("State is Selangor, the default. That matches the most common 2019 state. It is the right stand-in when the pet is not in Malaysia.");
       }
       const liteMs = photoScores.reduce((sum, score) => sum + score.lite.ms, 0);
       const proMs = photoScores.reduce((sum, score) => sum + (score.pro?.ms ?? 0), 0);
-      this.result = {
+      const computed: Result = {
         photos: photoScores,
-        coverId: cover?.id ?? null,
+        coverId: snapCover?.id ?? null,
         outlook,
         appeal: shown?.appeal ?? null,
         percentile: shown?.percentile ?? null,
@@ -833,20 +891,33 @@ export class App {
         ]
           .filter(Boolean)
           .join(" · "),
-        pro: this.pro,
+        pro: snapPro,
       };
-      this.scoredKey = this.stateKey();
-      this.scoredListing = JSON.stringify(this.listing);
-      this.scoredPhotos = this.photoKey();
-      this.setStatus("Scored on this device. The photo was not uploaded.");
+
+      // Re-check before committing. Never write the post-await stateKey onto this result.
+      if (!stillThisRun()) return;
+      this.result = computed;
+      this.scoredKey = snapKey;
+      this.scoredListing = snapListingJson;
+      this.scoredPhotos = snapPhotosKey;
+      if (!stillCurrent()) {
+        this.setStatus(this.staleReason());
+      } else {
+        this.setStatus("Scored on this device. The photo was not uploaded.");
+      }
       this.paintResults();
     } catch (error) {
+      if (!stillThisRun()) return;
       const message = error instanceof Error && error.message ? error.message : "Scoring failed.";
       this.setStatus(`${message} Press “Score on this device” to try again.`);
       this.paintResults();
     } finally {
-      this.busy = false;
-      if (button instanceof HTMLButtonElement) button.disabled = false;
+      if (stillThisRun()) {
+        this.busy = false;
+        const scoreButton = document.getElementById("score-button");
+        if (scoreButton instanceof HTMLButtonElement) scoreButton.disabled = false;
+        else if (button instanceof HTMLButtonElement) button.disabled = false;
+      }
     }
   }
 

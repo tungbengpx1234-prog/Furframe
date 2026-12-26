@@ -382,6 +382,103 @@ test("demo fixes: P1 stale cover, P2 card accessibility, P3 focus, cache retry, 
       assert.equal(await page.path(), "/coach");
       page.close();
     });
+
+    await t.test("(e) P1 async: Make cover during runWhatIfs does not show the old score as fresh", async () => {
+      const page = await newPage(chrome!.port);
+      await page.goto("/coach");
+      await page.clickText("Labrador portrait");
+      await page.waitFor("document.querySelectorAll('#photo-strip figure').length === 1");
+      await page.clickText("Not a pet");
+      await page.waitFor("document.querySelectorAll('#photo-strip figure').length === 2");
+      await page.eval(`(() => {
+        window.__raceHold = { ready: false };
+        window.__raceHold.entered = new Promise((resolve) => { window.__raceHold.mark = resolve; });
+        window.__raceHold.wait = new Promise((resolve) => { window.__raceHold.release = resolve; });
+        window.__furframeScoreHold = async (stage) => {
+          if (stage !== "runWhatIfs") return;
+          window.__raceHold.ready = true;
+          window.__raceHold.mark();
+          await window.__raceHold.wait;
+        };
+      })()`);
+      await page.clickText("Score on this device");
+      await page.waitFor("window.__raceHold && window.__raceHold.ready === true", 120000);
+      const made = await page.eval<boolean>(`(() => {
+        const fig = [...document.querySelectorAll('#photo-strip figure')].find((f) => f.querySelector('img')?.alt === 'Not a pet');
+        const button = [...(fig?.querySelectorAll('button') || [])].find((b) => b.textContent === 'Make cover');
+        button?.click();
+        return Boolean(button);
+      })()`);
+      assert.ok(made, "Make cover during in-flight scoring");
+      assert.equal(await page.attr("#photo-strip figure img", "alt"), "Not a pet");
+      await page.eval("window.__raceHold.release()");
+      await page.waitFor(
+        "!document.getElementById('score-button')?.disabled && /changed after the last score|listing changed|Score again|try again/.test((document.getElementById('coach-status')?.textContent || '') + (document.getElementById('results')?.textContent || ''))",
+        120000,
+      );
+      assert.equal(await page.eval("document.querySelector('#appeal-value') === null"), true, "old appeal must not be shown as fresh");
+      assert.match((await page.text("#results")) || "", /changed after the last score|cover photo/);
+      await page.clickText("Card", "a");
+      await page.waitFor("document.querySelector('#card-canvas')");
+      assert.equal(await page.text("#card-summary-appeal"), "Not scored");
+      assert.equal(await page.eval("document.querySelector('#card-stale') !== null"), true);
+      page.close();
+    });
+
+    await t.test("(f) P1 async: listing edit during runWhatIfs does not show the old p30 as fresh", async () => {
+      const page = await newPage(chrome!.port);
+      await page.goto("/coach");
+      await page.clickText("Labrador portrait");
+      await page.waitFor("document.querySelectorAll('#photo-strip figure').length === 1");
+      await page.eval(`(() => {
+        const name = document.querySelector('#pet-name');
+        const fee = document.querySelector('#fee');
+        name.value = 'Before';
+        fee.value = '37';
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+        fee.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await page.eval(`(() => {
+        window.__raceHold = { ready: false };
+        window.__raceHold.entered = new Promise((resolve) => { window.__raceHold.mark = resolve; });
+        window.__raceHold.wait = new Promise((resolve) => { window.__raceHold.release = resolve; });
+        window.__furframeScoreHold = async (stage) => {
+          if (stage !== "runWhatIfs") return;
+          window.__raceHold.ready = true;
+          window.__raceHold.mark();
+          await window.__raceHold.wait;
+        };
+      })()`);
+      await page.clickText("Score on this device");
+      await page.waitFor("window.__raceHold && window.__raceHold.ready === true", 120000);
+      await page.eval(`(() => {
+        const name = document.querySelector('#pet-name');
+        const fee = document.querySelector('#fee');
+        name.value = 'After';
+        fee.value = '88';
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+        fee.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await page.eval("window.__raceHold.release()");
+      await page.waitFor(
+        "!document.getElementById('score-button')?.disabled && /listing changed|changed after the last score|Score again|try again/.test((document.getElementById('coach-status')?.textContent || '') + (document.getElementById('results')?.textContent || ''))",
+        120000,
+      );
+      assert.equal(await page.eval("document.querySelector('#adoption-p30') === null"), true, "old 30-day chance must not be shown as fresh");
+      assert.match((await page.text("#results")) || "", /listing changed after the last score|changed after the last score/);
+      const name = await page.eval<string>("document.querySelector('#pet-name')?.value || ''");
+      const fee = await page.eval<string>("document.querySelector('#fee')?.value || ''");
+      assert.equal(name, "After");
+      assert.equal(fee, "88");
+      await page.clickText("Card", "a");
+      await page.waitFor("document.querySelector('#card-canvas')");
+      const summary = (await page.text("#card-summary")) || "";
+      assert.equal(await page.text("#card-summary-name"), "After");
+      assert.equal(await page.text("#card-summary-appeal"), "Not scored");
+      assert.ok(!/chance within 30 days/.test(summary) || /not scored/i.test(summary), summary);
+      assert.equal(await page.eval("document.querySelector('#card-stale') !== null"), true);
+      page.close();
+    });
   } finally {
     chrome?.proc.kill();
     // vite preview is a child of npx; stop the whole process group.

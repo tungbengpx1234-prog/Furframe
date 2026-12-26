@@ -166,13 +166,13 @@ test("Worker writes stay atomic under concurrent checkout requests", { timeout: 
     assert.equal(health.status, 200);
     const env = await worker.getEnv();
 
-    await t.test("two concurrent $60 gifts cannot push a $60 goal ledger to $120", async () => {
+    await t.test("two concurrent $15 gifts cannot push a $15 goal ledger to $30", async () => {
       const tokenA = await getToken(server, "10.1.0.1");
       const tokenB = await getToken(server, "10.1.0.2");
       await env.DB.prepare(`UPDATE form_tokens SET issued_at = issued_at - 5000`).run();
       const [a, b] = await Promise.all([
-        checkout(server, "10.1.0.1", tokenA, 6000, "Ada"),
-        checkout(server, "10.1.0.2", tokenB, 6000, "Bea"),
+        checkout(server, "10.1.0.1", tokenA, 1500, "Ada"),
+        checkout(server, "10.1.0.2", tokenB, 1500, "Bea"),
       ]);
       const statuses = [a.status, b.status].sort();
       assert.ok(statuses.includes(200), `expected one accepted gift, got ${a.status} and ${b.status}`);
@@ -180,7 +180,7 @@ test("Worker writes stay atomic under concurrent checkout requests", { timeout: 
         `SELECT COALESCE(SUM(amount_cents), 0) AS funded_cents
          FROM ledger WHERE flagged = 0 AND kind = 'donation' AND waiting_pet_id = 'wait-clove'`,
       ).first<{ funded_cents: number }>();
-      assert.ok((funded?.funded_cents ?? 0) <= 6000, `ledger sum ${funded?.funded_cents} exceeded goal 6000`);
+      assert.ok((funded?.funded_cents ?? 0) <= 1500, `ledger sum ${funded?.funded_cents} exceeded goal 1500`);
       const list = await server.fetch(`${ORIGIN}/api/waiting-pets`);
       const pets = (await list.json()) as { pets: { id: string; fundedCents: number; goalCents: number }[] };
       const clove = pets.pets.find((p) => p.id === "wait-clove")!;

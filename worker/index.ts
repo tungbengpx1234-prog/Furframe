@@ -102,6 +102,7 @@ async function migrate(env: Env): Promise<void> {
         ).bind(p.id, p.name, p.species, p.ageMonths, p.rescueId, p.rescueName, p.photoUrl, p.dailyCostCents, p.goalCents, p.pWait100),
       );
       await env.DB.batch(seedStmts);
+      await env.DB.prepare(`UPDATE waiting_pets SET daily_cost_cents = 50, goal_cents = 1500 WHERE is_demo = 1`).run();
     })();
   }
   return migrated;

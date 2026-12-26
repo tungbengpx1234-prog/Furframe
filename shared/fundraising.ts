@@ -17,6 +17,22 @@ export const BENCHMARK_STATS = {
 
 export const CARE_DAYS = 30;
 export const FAIRNESS_BLOCK_SIZE = 5;
+/** Default daily care cost: $0.50, so the 30-day goal is $15. */
+export const DEFAULT_DAILY_COST_CENTS = 50;
+export const FAIRNESS_SLOT_SENTENCE = "Shown by our fairness rule. The model often misses pets this age.";
+
+/**
+ * Wait-over-100-day rates from adopt_train.csv (AdoptionSpeed = 4).
+ * Computed by scripts/why-this-pet-stats.py. Rounded to whole percents for UI copy.
+ */
+export const WAIT_OVER_100_STATS = {
+  overallPct: 28,
+  age0To2Pct: 17,
+  age3To23Pct: 34,
+  age24To59Pct: 42,
+  age60PlusPct: 31,
+  mixedBreedDogPct: 34,
+} as const;
 
 export type PhotoGapResult = {
   band: "close" | "slight" | "strong";
@@ -47,21 +63,21 @@ export const WAIT_100_BANDS: readonly WaitBandInfo[] = [
   {
     inTen: 1,
     phrase: "about 1 in 10",
-    sentence: "Likely to wait. In past listings like this, about 1 in 10 were still waiting after 100 days.",
+    sentence: "In past listings like this, about 1 in 10 were still waiting after 100 days.",
     min: 0,
     max: 0.2,
   },
   {
     inTen: 3,
     phrase: "about 3 in 10",
-    sentence: "Likely to wait. In past listings like this, about 3 in 10 were still waiting after 100 days.",
+    sentence: "In past listings like this, about 3 in 10 were still waiting after 100 days.",
     min: 0.2,
     max: 0.35,
   },
   {
     inTen: 4,
     phrase: "about 4 in 10",
-    sentence: "Likely to wait. In past listings like this, about 4 in 10 were still waiting after 100 days.",
+    sentence: "May wait longer than most. In past listings like this, about 4 in 10 were still waiting after 100 days.",
     min: 0.35,
     max: 0.5,
   },
@@ -91,8 +107,20 @@ export function waitRateInTen(pWait100: number): WaitBandInfo {
   return WAIT_100_BANDS[4]!;
 }
 
+/** Opening copy for a waiting pet. Fairness-slot pets use the fairness sentence instead of the rate line. */
+export function waitRateSentence(pWait100: number, fairnessSlot = false): string {
+  if (fairnessSlot) return FAIRNESS_SLOT_SENTENCE;
+  return waitRateInTen(pWait100).sentence;
+}
+
 export function goalCentsForDaily(dailyCostCents: number): number {
-  return Math.max(100, Math.round(dailyCostCents)) * CARE_DAYS;
+  return Math.max(0, Math.round(dailyCostCents)) * CARE_DAYS;
+}
+
+export function donationPresetLabel(amountCents: number, dailyCostCents: number): string {
+  const days = dailyCostCents > 0 ? amountCents / dailyCostCents : 0;
+  if (Math.abs(days - CARE_DAYS) < 0.05) return `${formatMoney(amountCents)} · a full month`;
+  return `${formatMoney(amountCents)} · ${formatDaysForAmount(amountCents, dailyCostCents)}`;
 }
 
 export function formatMoney(cents: number): string {
@@ -155,29 +183,20 @@ export type DemoWaitingPetSpec = {
   listing: ListingInput;
 };
 
-/** Build 2-3 plain-language reasons without claiming the photo predicts long wait. */
+function waitRateReason(groupPct: number, groupLabel: string): string {
+  return `In past listings, ${groupPct}% of ${groupLabel} waited more than 100 days, against ${WAIT_OVER_100_STATS.overallPct}% overall.`;
+}
+
+/** Build 2-3 plain-language reasons that can be checked from adopt_train.csv. */
 export function explainWaitingPet(listing: ListingInput, fairnessSlot = false): string[] {
   const reasons: string[] = [];
-  if (listing.ageMonths >= 60) {
-    reasons.push("Senior pets (5+ years) often wait longer in shelter listings than younger animals.");
-  } else if (listing.ageMonths >= 24) {
-    reasons.push("Adult pets (2–5 years) tend to stay listed longer than young puppies or kittens.");
-  } else if (listing.ageMonths <= 2) {
-    reasons.push("Very young animals (0–2 months) still need steady daily feeding and early care while waiting.");
+  if (listing.ageMonths >= 24 && listing.ageMonths <= 59) {
+    reasons.push(waitRateReason(WAIT_OVER_100_STATS.age24To59Pct, "pets aged 2 to 5 years"));
+  } else if (listing.ageMonths >= 3 && listing.ageMonths <= 23) {
+    reasons.push(waitRateReason(WAIT_OVER_100_STATS.age3To23Pct, "pets aged 3 to 23 months"));
   }
-  if (listing.breed1 === 307 || listing.breed1 === 266) {
-    reasons.push(
-      listing.species === 1
-        ? "Mixed-breed dogs are the largest group in rescue listings and face heavier competition for attention."
-        : "Domestic short-hair cats are the most common cat listings and often wait longer to stand out.",
-    );
-  }
-  if (listing.sterilized !== 1 || listing.vaccinated !== 1) {
-    reasons.push("Medical intake (vaccination or sterilization) is not yet marked complete on the listing.");
-  } else if (listing.description.trim().length < 60) {
-    reasons.push("The listing text is brief, which in past data was associated with slower adoption.");
-  } else if (listing.fee > 0) {
-    reasons.push("Listings with an upfront adoption fee tended to wait slightly longer in historical data.");
+  if (listing.species === 1 && listing.breed1 === 307) {
+    reasons.push(waitRateReason(WAIT_OVER_100_STATS.mixedBreedDogPct, "mixed-breed dogs"));
   }
   if (reasons.length < 2) {
     reasons.push("Ranked from listing fields (age, breed, medical status, and text), not from photo quality.");
@@ -251,7 +270,7 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     name: "Bruno",
     rescueId: "raintree",
     photoUrl: "/samples/labrador.jpg",
-    dailyCostCents: 400,
+    dailyCostCents: DEFAULT_DAILY_COST_CENTS,
     pWait100: 0.459721,
     listing: {
       ...DEMO_BASE,
@@ -276,7 +295,7 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     name: "Tessa",
     rescueId: "raintree",
     photoUrl: "/samples/spaniel.jpg",
-    dailyCostCents: 300,
+    dailyCostCents: DEFAULT_DAILY_COST_CENTS,
     pWait100: 0.788243,
     listing: {
       ...DEMO_BASE,
@@ -301,7 +320,7 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     name: "Bobby",
     rescueId: "harbor",
     photoUrl: "/samples/mixed-dog.jpg",
-    dailyCostCents: 300,
+    dailyCostCents: DEFAULT_DAILY_COST_CENTS,
     pWait100: 0.693377,
     listing: {
       ...DEMO_BASE,
@@ -327,7 +346,7 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     name: "Nori",
     rescueId: "eastmarket",
     photoUrl: "/samples/cat.jpg",
-    dailyCostCents: 300,
+    dailyCostCents: DEFAULT_DAILY_COST_CENTS,
     pWait100: 0.615771,
     listing: {
       ...DEMO_BASE,
@@ -352,7 +371,7 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     name: "Marigold",
     rescueId: "eastmarket",
     photoUrl: "/samples/calico.jpg",
-    dailyCostCents: 300,
+    dailyCostCents: DEFAULT_DAILY_COST_CENTS,
     pWait100: 0.627773,
     listing: {
       ...DEMO_BASE,
@@ -377,7 +396,7 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     name: "Iris",
     rescueId: "harbor",
     photoUrl: "/samples/tabby-blue.jpg",
-    dailyCostCents: 300,
+    dailyCostCents: DEFAULT_DAILY_COST_CENTS,
     pWait100: 0.421101,
     listing: {
       ...DEMO_BASE,
@@ -402,7 +421,7 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     name: "Pip",
     rescueId: "harbor",
     photoUrl: "/samples/puppy.jpg",
-    dailyCostCents: 300,
+    dailyCostCents: DEFAULT_DAILY_COST_CENTS,
     pWait100: 0.057239,
     listing: {
       ...DEMO_BASE,
@@ -427,7 +446,7 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     name: "Clove",
     rescueId: "eastmarket",
     photoUrl: "/samples/kitten.jpg",
-    dailyCostCents: 200,
+    dailyCostCents: DEFAULT_DAILY_COST_CENTS,
     pWait100: 0.297447,
     listing: {
       ...DEMO_BASE,

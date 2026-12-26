@@ -4,9 +4,11 @@ import {
   formatAgeMonths,
   formatMoney,
   goalCentsForDaily,
+  DEFAULT_DAILY_COST_CENTS,
   photoGapLabel,
   selectWaitingOrder,
   waitRateInTen,
+  waitRateSentence,
   type WaitingPet,
 } from "../shared/fundraising";
 import { descWords, nonLatinNote } from "../shared/text";
@@ -696,7 +698,7 @@ export class App {
     });
 
     const ageIn = h("input", { id: "rescue-age", type: "number", min: "0", max: "240", value: "36" }) as HTMLInputElement;
-    const costIn = h("input", { id: "rescue-daily-cost", type: "number", min: "1", max: "50", step: "1", value: "3" }) as HTMLInputElement;
+    const costIn = h("input", { id: "rescue-daily-cost", type: "number", min: "0.5", max: "50", step: "0.5", value: "0.5" }) as HTMLInputElement;
     const rescueSel = h(
       "select",
       { id: "rescue-org" },
@@ -801,7 +803,7 @@ export class App {
       try {
         const sp = Number(speciesSel.value) === 2 ? 2 : 1;
         const ageMonths = Math.max(0, Math.min(240, Math.round(Number(ageIn.value) || 0)));
-        const dailyCostCents = Math.max(100, Math.min(5000, Math.round((Number(costIn.value) || 3) * 100)));
+        const dailyCostCents = Math.max(1, Math.min(5000, Math.round((Number(costIn.value) || DEFAULT_DAILY_COST_CENTS / 100) * 100)));
         const rescueId = (rescueSel.value as RescueId) || "harbor";
         const listing: ListingInput = {
           ...blankListing(),
@@ -1838,7 +1840,6 @@ export class App {
       return;
     }
 
-    const band = waitRateInTen(activePet.pWait100);
     const pctFunded = Math.min(100, Math.round((activePet.fundedCents / Math.max(1, activePet.goalCents)) * 100));
     const reasons = activePet.reasons.length ? activePet.reasons : explainWaitingPet(blankListing(), activePet.fairnessSlot);
     const displayReasons = activePet.fairnessSlot
@@ -1887,7 +1888,7 @@ export class App {
             h("p", { id: "waiting-pet-live", class: "hint", role: "status", "aria-live": "polite" }, ""),
           ),
         ),
-        h("p", { id: "waiting-pet-rate" }, band.sentence),
+        h("p", { id: "waiting-pet-rate" }, waitRateSentence(activePet.pWait100, Boolean(activePet.fairnessSlot))),
         h(
           "p",
           { id: "waiting-pet-goal" },
@@ -2265,7 +2266,7 @@ export class App {
         h("li", {}, "Add 2 to 6 pet photos (or sample photos) on /start. Lite ranks them on-device with gap labels."),
         h("li", {}, "Continue to /card. Download the portrait card for free on the left, and meet one waiting rescue pet on the right."),
         h("li", {}, "Click Show me another pet or open Why this pet? to see plain-language reasons and the 1-in-5 human fairness rule."),
-        h("li", {}, "Try the simulated gift ($3 · 1 day / $5 / $10 / Other) with test card 4242 4242 4242 4242, or click Skip and get my card."),
+        h("li", {}, "Try the simulated gift ($3 · 6 days / $5 · 10 days / $15 · a full month / Other) with test card 4242 4242 4242 4242, or click Skip and get my card."),
         h("li", {}, "Open the shared card /c/:id. It shows “[Pet] is helping feed [Rescue pet]” only when a gift was recorded, and never when skipped."),
       ),
       h("h2", {}, "Coach & model checks"),

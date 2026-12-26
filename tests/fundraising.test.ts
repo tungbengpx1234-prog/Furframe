@@ -6,8 +6,11 @@ import path from "node:path";
 import sharp from "sharp";
 import ort from "onnxruntime-web";
 import {
+  DEFAULT_DAILY_COST_CENTS,
   DEMO_WAITING_PET_SPECS,
+  FAIRNESS_SLOT_SENTENCE,
   demoWaitingPets,
+  donationPresetLabel,
   explainWaitingPet,
   formatDaysForAmount,
   goalCentsForDaily,
@@ -15,6 +18,7 @@ import {
   photoGapLabel,
   selectWaitingOrder,
   waitRateInTen,
+  waitRateSentence,
   type WaitingPet,
 } from "../shared/fundraising.ts";
 import { buildFeatureMap, packFeatures } from "../shared/scoring.ts";
@@ -47,21 +51,57 @@ test("waitRateInTen matches all five calibrated X-in-10 bands and never emits ra
   for (const [p, expected] of cases) {
     const info = waitRateInTen(p);
     assert.equal(info.phrase, expected, `p=${p}`);
+    const opening =
+      p >= 0.5 ? "Likely to wait. " : p >= 0.35 ? "May wait longer than most. " : "";
     assert.equal(
       info.sentence,
-      `Likely to wait. In past listings like this, ${expected} were still waiting after 100 days.`,
+      `${opening}In past listings like this, ${expected} were still waiting after 100 days.`,
     );
+    assert.equal(waitRateSentence(p), info.sentence);
     assert.ok(!info.sentence.includes("%"), "must not show raw percentage");
+    if (p < 0.35) assert.equal(info.sentence.startsWith("Likely to wait."), false);
   }
+  assert.equal(waitRateSentence(0.8, true), FAIRNESS_SLOT_SENTENCE);
 });
 
 test("30-day care goal and day conversion follow each pet's daily cost", () => {
+  assert.equal(DEFAULT_DAILY_COST_CENTS, 50);
+  assert.equal(goalCentsForDaily(DEFAULT_DAILY_COST_CENTS), 1500);
+  assert.equal(goalCentsForDaily(50), 1500);
   assert.equal(goalCentsForDaily(300), 9000);
   assert.equal(goalCentsForDaily(200), 6000);
+  assert.equal(donationPresetLabel(300, 50), "$3 · 6 days");
+  assert.equal(donationPresetLabel(500, 50), "$5 · 10 days");
+  assert.equal(donationPresetLabel(1500, 50), "$15 · a full month");
+  assert.equal(formatDaysForAmount(300, 50), "6 days");
+  assert.equal(formatDaysForAmount(500, 50), "10 days");
+  assert.equal(formatDaysForAmount(1500, 50), "30 days");
   assert.equal(formatDaysForAmount(300, 300), "1 day");
   assert.equal(formatDaysForAmount(600, 300), "2 days");
   assert.equal(formatDaysForAmount(500, 300), "1.7 days");
   assert.equal(formatDaysForAmount(1000, 200), "5 days");
+  for (const spec of DEMO_WAITING_PET_SPECS) {
+    assert.equal(spec.dailyCostCents, 50, `${spec.id} daily cost`);
+    assert.equal(goalCentsForDaily(spec.dailyCostCents), 1500, `${spec.id} 30-day goal`);
+  }
+});
+
+test("Why this pet reasons use adopt_train.csv wait rates and omit unsupported claims", () => {
+  const adultDog = DEMO_WAITING_PET_SPECS.find((spec) => spec.id === "wait-tessa")!.listing;
+  const adultReasons = explainWaitingPet(adultDog, false);
+  assert.ok(adultReasons.some((reason) => reason.includes("42%") && reason.includes("2 to 5 years") && reason.includes("28% overall")));
+  assert.ok(adultReasons.some((reason) => reason.includes("34%") && reason.includes("mixed-breed dogs") && reason.includes("28% overall")));
+
+  const senior = DEMO_WAITING_PET_SPECS.find((spec) => spec.id === "wait-bobby")!.listing;
+  const seniorReasons = explainWaitingPet(senior, false).join(" ");
+  assert.equal(/seniors often wait longer/i.test(seniorReasons), false);
+  assert.equal(/5\+ years.*often wait longer/i.test(seniorReasons), false);
+
+  for (const spec of DEMO_WAITING_PET_SPECS) {
+    for (const reason of explainWaitingPet(spec.listing, false)) {
+      assert.equal(/short-hair|short hair|adoption fee|listing text is brief|often wait longer/i.test(reason), false, reason);
+    }
+  }
 });
 
 test("selectWaitingOrder excludes funded pets, sorts by pWait100, and enforces 1-in-5 fairness rule", () => {
@@ -194,9 +234,9 @@ test("server API enforces server-side goal/remaining lookup and excludes too-fas
     const listBody = (await listRes.json()) as { pets: { id: string; goalCents: number; fundedCents: number; remainingCents: number }[] };
     assert.equal(listBody.pets.length, 8);
     const clove = listBody.pets.find((p) => p.id === "wait-clove")!;
-    assert.equal(clove.goalCents, 6000);
+    assert.equal(clove.goalCents, 1500);
     assert.equal(clove.fundedCents, 0);
-    assert.equal(clove.remainingCents, 6000);
+    assert.equal(clove.remainingCents, 1500);
 
     // 2. Too-fast submission (< 2000ms) is held and does NOT add to fundedCents
     const fastTok = await getToken("10.0.0.1");
@@ -227,7 +267,7 @@ test("server API enforces server-side goal/remaining lookup and excludes too-fas
     const tok3 = await getToken("10.0.0.3");
     await new Promise((r) => setTimeout(r, 2100));
 
-    // Normal $10 donation to wait-clove
+    // Normal $5 donation to wait-clove
     const okRes = await handleApi(
       new Request("http://127.0.0.1:4173/api/checkout", {
         method: "POST",
@@ -236,7 +276,7 @@ test("server API enforces server-side goal/remaining lookup and excludes too-fas
           rescueId: "harbor", // wrong rescueId on purpose — server must override from waiting_pets!
           petName: "Sunny",
           waitingPetId: "wait-clove",
-          amountCents: 1000,
+          amountCents: 500,
           remainingCents: 999999, // tampered client field — server must ignore!
           goalCents: 999999, // tampered client field — server must ignore!
           turnstileToken: LOCAL_BOT_TOKEN,
@@ -248,9 +288,9 @@ test("server API enforces server-side goal/remaining lookup and excludes too-fas
     const okBody = (await okRes.json()) as { ok: boolean; held: boolean; goalCents: number; fundedCents: number; remainingCents: number; rescueName: string };
     assert.equal(okBody.ok, true);
     assert.equal(okBody.held, false);
-    assert.equal(okBody.goalCents, 6000);
-    assert.equal(okBody.fundedCents, 1000);
-    assert.equal(okBody.remainingCents, 5000);
+    assert.equal(okBody.goalCents, 1500);
+    assert.equal(okBody.fundedCents, 500);
+    assert.equal(okBody.remainingCents, 1000);
     assert.equal(okBody.rescueName, "East Market Foster Network (demo)");
 
     // 4. Duplicate submission from same IP with same pet & amount is held and does NOT add to fundedCents
@@ -262,7 +302,7 @@ test("server API enforces server-side goal/remaining lookup and excludes too-fas
           rescueId: "eastmarket",
           petName: "Sunny",
           waitingPetId: "wait-clove",
-          amountCents: 1000,
+          amountCents: 500,
           turnstileToken: LOCAL_BOT_TOKEN,
           formToken: tok2.id,
         }),
@@ -272,9 +312,9 @@ test("server API enforces server-side goal/remaining lookup and excludes too-fas
     const dupBody = (await dupRes.json()) as { ok: boolean; held: boolean; reasons: string[]; fundedCents: number };
     assert.equal(dupBody.held, true);
     assert.ok(dupBody.reasons.includes("duplicate"));
-    assert.equal(dupBody.fundedCents, 1000);
+    assert.equal(dupBody.fundedCents, 500);
 
-    // 5. Tampered over-funding ($100 when only $50 remains) is capped by server to $50 (goal = $60)
+    // 5. Tampered over-funding ($100 when only $10 remains) is capped by server to $10 (goal = $15)
     const capRes = await handleApi(
       new Request("http://127.0.0.1:4173/api/checkout", {
         method: "POST",
@@ -292,9 +332,9 @@ test("server API enforces server-side goal/remaining lookup and excludes too-fas
     );
     assert.equal(capRes.status, 200);
     const capBody = (await capRes.json()) as { amountCents: number; goalCents: number; fundedCents: number; remainingCents: number };
-    assert.equal(capBody.amountCents, 5000);
-    assert.equal(capBody.goalCents, 6000);
-    assert.equal(capBody.fundedCents, 6000);
+    assert.equal(capBody.amountCents, 1000);
+    assert.equal(capBody.goalCents, 1500);
+    assert.equal(capBody.fundedCents, 1500);
     assert.equal(capBody.remainingCents, 0);
 
     // 6. Once fully funded, further donations to wait-clove return HTTP 409

@@ -293,9 +293,18 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
 
       // Verify exact copy & no raw percentage on waiting pet rate
       const rateText = (await page.text("#waiting-pet-rate")) || "";
-      assert.match(rateText, /^Likely to wait. In past listings like this, about [13457] in 10 were still waiting after 100 days.$/);
+      assert.match(
+        rateText,
+        /^(Likely to wait\. |May wait longer than most\. )?In past listings like this, about [13457] in 10 were still waiting after 100 days\.$|^Shown by our fairness rule\. The model often misses pets this age\.$/,
+      );
       assert.ok(!rateText.includes("%"), "must not show raw percentage");
-      assert.match((await page.text("#waiting-pet-goal")) || "", /30 days of care: \$\d+. Funded so far: \$0./);
+      assert.match((await page.text("#waiting-pet-goal")) || "", /30 days of care: \$15\. Funded so far: \$0\./);
+      const whyText = (await page.eval<string>("document.getElementById('why-this-pet')?.innerText || ''")) || "";
+      assert.equal(/short-hair|adoption fee|listing text is brief|seniors often wait longer/i.test(whyText), false);
+      const presetText = (await page.eval<string>("[...document.querySelectorAll('.choice-row .choice')].map((n) => n.textContent).join(' | ')")) || "";
+      assert.match(presetText, /\$3 · 6 days/);
+      assert.match(presetText, /\$5 · 10 days/);
+      assert.match(presetText, /\$15 · a full month/);
       assert.equal(await page.text("#demo-payment-note"), "Demo payment. No money moves.");
       assert.equal(await page.text("#card-download"), "Download card (free)");
 
@@ -433,7 +442,7 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       await page.eval(`(() => {
         document.getElementById("rescue-name").value = "LocalMaple";
         document.getElementById("rescue-age").value = "75";
-        document.getElementById("rescue-daily-cost").value = "4";
+        document.getElementById("rescue-daily-cost").value = "0.5";
         document.getElementById("rescue-desc").value = "Gentle senior rescue dog waiting for a calm home.";
       })()`);
       await page.click("#rescue-submit");

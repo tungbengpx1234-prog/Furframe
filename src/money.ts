@@ -315,7 +315,7 @@ function labelFor(kind: "pledge" | "donation" | "card"): string {
 }
 
 
-import { formatDaysForAmount, formatMoney, type WaitingPet } from "../shared/fundraising";
+import { donationPresetLabel, formatDaysForAmount, formatMoney, type WaitingPet } from "../shared/fundraising";
 
 export type FundraisingSubmitUpdate = {
   waitingPetId: string;
@@ -367,15 +367,12 @@ export async function mountFundraisingForm(
   const status = h("p", { id: "fund-status", class: "form-status", role: "status", "aria-live": "polite" });
   const retryHost = h("div", { id: "fund-retry-host" });
 
-  // Amount presets: 1 day ($3 · 1 day when dailyCostCents === 300), $5, $10, Other
-  const presetValues: { value: string; cents: number | null; label: string }[] = [
-    { value: String(pet.dailyCostCents), cents: pet.dailyCostCents, label: `${formatMoney(pet.dailyCostCents)} · 1 day` },
-  ];
-  for (const c of [500, 1000]) {
-    if (c !== pet.dailyCostCents) {
-      presetValues.push({ value: String(c), cents: c, label: `${formatMoney(c)}` });
-    }
-  }
+  // Amount presets: $3 · 6 days, $5 · 10 days, $15 · a full month at the $0.50/day default, plus Other.
+  const presetValues: { value: string; cents: number | null; label: string }[] = [300, 500, 1500].map((cents) => ({
+    value: String(cents),
+    cents,
+    label: donationPresetLabel(cents, pet.dailyCostCents),
+  }));
   presetValues.push({ value: "other", cents: null, label: "Other" });
 
   const customInput = h("input", {
@@ -393,12 +390,12 @@ export async function mountFundraisingForm(
   const daysNote = h("p", { id: "fund-days-note", class: "hint" });
 
   const selectedAmountCents = (): number => {
-    const picked = form.querySelector<HTMLInputElement>("input[name='fund-amt']:checked")?.value ?? String(pet.dailyCostCents);
+    const picked = form.querySelector<HTMLInputElement>("input[name='fund-amt']:checked")?.value ?? "300";
     if (picked === "other") {
       const dollars = Number(customInput.value);
       return Number.isFinite(dollars) && dollars > 0 ? Math.round(dollars * 100) : 0;
     }
-    return Number(picked) || pet.dailyCostCents;
+    return Number(picked) || 300;
   };
 
   const updateDaysNote = () => {

@@ -2,6 +2,7 @@
 
 Branch: `grok/fundraising-round3`  
 Base: `844aa95fa6ac2bd8ee7bfdab3da12f197f8c8e17`  
+Implementation commit: `1c4e3783248f7fa92d51eaebc6a3920883e536f7`  
 Review source: Codex round-2 report at that SHA (CHƯA ĐẠT: 1 P1, 2 P2).  
 Design: Claude round-3 lock, immediate text, frozen gift record, receipt-on-that-pet, one-time publish token.
 

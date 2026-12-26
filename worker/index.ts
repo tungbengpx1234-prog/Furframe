@@ -39,14 +39,20 @@ async function migrate(env: Env): Promise<void> {
         env.DB.prepare(`CREATE INDEX IF NOT EXISTS ledger_flagged ON ledger (flagged, kind)`),
         env.DB.prepare(`CREATE TABLE IF NOT EXISTS rate_hits (
           ip_hash TEXT NOT NULL,
-          created_at INTEGER NOT NULL
+          created_at INTEGER NOT NULL,
+          write_id TEXT
         )`),
         env.DB.prepare(`CREATE INDEX IF NOT EXISTS rate_ip ON rate_hits (ip_hash, created_at)`),
         env.DB.prepare(`CREATE TABLE IF NOT EXISTS form_tokens (
           id TEXT PRIMARY KEY,
           issued_at INTEGER NOT NULL,
           ip_hash TEXT NOT NULL,
-          used INTEGER NOT NULL DEFAULT 0
+          used INTEGER NOT NULL DEFAULT 0,
+          claim_id TEXT
+        )`),
+        env.DB.prepare(`CREATE TABLE IF NOT EXISTS write_guard (
+          k INTEGER PRIMARY KEY,
+          v INTEGER NOT NULL CHECK (v = 1)
         )`),
         env.DB.prepare(`CREATE TABLE IF NOT EXISTS waiting_pets (
           id TEXT PRIMARY KEY,
@@ -69,6 +75,22 @@ async function migrate(env: Env): Promise<void> {
       } catch {
         // Column already exists
       }
+      try {
+        await env.DB.prepare(`ALTER TABLE form_tokens ADD COLUMN claim_id TEXT`).run();
+      } catch {
+        // Column already exists
+      }
+      try {
+        await env.DB.prepare(`ALTER TABLE rate_hits ADD COLUMN write_id TEXT`).run();
+      } catch {
+        // Column already exists
+      }
+      await env.DB.prepare(
+        `CREATE TABLE IF NOT EXISTS write_guard (
+          k INTEGER PRIMARY KEY,
+          v INTEGER NOT NULL CHECK (v = 1)
+        )`,
+      ).run();
       await env.DB.prepare(`CREATE INDEX IF NOT EXISTS ledger_waiting_pet ON ledger (waiting_pet_id, flagged, kind)`).run();
       const seedStmts = demoWaitingPets().map((p) =>
         env.DB.prepare(
@@ -425,41 +447,143 @@ export default {
     });
 
     const id = crypto.randomUUID();
-    await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO ledger (
-          id, kind, created_at, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
-          pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg, waiting_pet_id
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)`,
-      ).bind(
-        id,
-        parsed.value.kind,
-        new Date(now).toISOString(),
-        ipHash,
-        effectiveAmountCents,
-        parsed.value.cadence,
-        rescueId,
-        rescueName,
-        parsed.value.petName,
-        parsed.value.displayName,
-        parsed.value.story,
-        flags.flagged ? 1 : 0,
-        flags.reasons.join(","),
-        parsed.value.appeal,
-        parsed.value.p30,
-        parsed.value.waitBand,
-        parsed.value.photoJpeg,
-        waitingPetId,
-      ),
-      env.DB.prepare(`UPDATE form_tokens SET used = 1 WHERE id = ?1`).bind(parsed.value.formToken),
-      env.DB.prepare(`INSERT INTO rate_hits (ip_hash, created_at) VALUES (?1, ?2)`).bind(ipHash, now),
-      env.DB.prepare(`DELETE FROM rate_hits WHERE created_at < ?1`).bind(now - 60 * 60 * 1000),
-    ]);
+    const writeId = crypto.randomUUID();
+    const flagged = flags.flagged ? 1 : 0;
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE form_tokens SET used = 1, claim_id = ?1 WHERE id = ?2 AND used = 0 AND ip_hash = ?3`).bind(
+          writeId,
+          parsed.value.formToken,
+          ipHash,
+        ),
+        env.DB.prepare(
+          `INSERT INTO write_guard (k, v)
+           SELECT 1, 0
+           WHERE NOT EXISTS (
+             SELECT 1 FROM form_tokens WHERE id = ?1 AND used = 1 AND claim_id = ?2 AND ip_hash = ?3
+           )`,
+        ).bind(parsed.value.formToken, writeId, ipHash),
+        env.DB.prepare(
+          `INSERT INTO rate_hits (ip_hash, created_at, write_id)
+           SELECT ?1, ?2, ?3
+           WHERE EXISTS (SELECT 1 FROM form_tokens WHERE id = ?4 AND claim_id = ?3)
+             AND (SELECT COUNT(*) FROM rate_hits WHERE ip_hash = ?1 AND created_at > ?5) < ?6`,
+        ).bind(ipHash, now, writeId, parsed.value.formToken, since, WRITE_LIMIT),
+        env.DB.prepare(
+          `INSERT INTO write_guard (k, v)
+           SELECT 1, 0
+           WHERE NOT EXISTS (SELECT 1 FROM rate_hits WHERE write_id = ?1)`,
+        ).bind(writeId),
+        env.DB.prepare(
+          `INSERT INTO ledger (
+            id, kind, created_at, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
+            pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg, waiting_pet_id
+          )
+          SELECT
+            ?1, ?2, ?3, ?4,
+            CASE
+              WHEN ?2 = 'donation' AND ?18 IS NOT NULL THEN
+                MIN(
+                  ?5,
+                  MAX(
+                    0,
+                    (SELECT CASE WHEN goal_cents > 0 THEN goal_cents ELSE daily_cost_cents * 30 END FROM waiting_pets WHERE id = ?18)
+                    - COALESCE((SELECT SUM(amount_cents) FROM ledger WHERE flagged = 0 AND kind = 'donation' AND waiting_pet_id = ?18), 0)
+                  )
+                )
+              ELSE ?5
+            END,
+            ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
+          WHERE EXISTS (SELECT 1 FROM form_tokens WHERE id = ?19 AND claim_id = ?20)
+            AND EXISTS (SELECT 1 FROM rate_hits WHERE write_id = ?20)
+            AND (
+              ?2 != 'donation'
+              OR ?18 IS NULL
+              OR (
+                (SELECT CASE WHEN goal_cents > 0 THEN goal_cents ELSE daily_cost_cents * 30 END FROM waiting_pets WHERE id = ?18)
+                - COALESCE((SELECT SUM(amount_cents) FROM ledger WHERE flagged = 0 AND kind = 'donation' AND waiting_pet_id = ?18), 0)
+              ) > 0
+            )`,
+        ).bind(
+          id,
+          parsed.value.kind,
+          new Date(now).toISOString(),
+          ipHash,
+          effectiveAmountCents,
+          parsed.value.cadence,
+          rescueId,
+          rescueName,
+          parsed.value.petName,
+          parsed.value.displayName,
+          parsed.value.story,
+          flagged,
+          flags.reasons.join(","),
+          parsed.value.appeal,
+          parsed.value.p30,
+          parsed.value.waitBand,
+          parsed.value.photoJpeg,
+          waitingPetId,
+          parsed.value.formToken,
+          writeId,
+        ),
+        env.DB.prepare(
+          `INSERT INTO write_guard (k, v)
+           SELECT 1, 0
+           WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE id = ?1)`,
+        ).bind(id),
+        env.DB.prepare(`DELETE FROM rate_hits WHERE created_at < ?1`).bind(now - 60 * 60 * 1000),
+      ]);
+    } catch {
+      const tokenAfter = await env.DB.prepare(`SELECT used, ip_hash FROM form_tokens WHERE id = ?1`)
+        .bind(parsed.value.formToken)
+        .first<{ used: number; ip_hash: string }>();
+      if (!tokenAfter || tokenAfter.used !== 0 || tokenAfter.ip_hash !== ipHash) {
+        return json({ error: "Open the form again, then submit." }, 400);
+      }
+      const hitsAfter = await env.DB.prepare(`SELECT COUNT(*) AS n FROM rate_hits WHERE ip_hash = ?1 AND created_at > ?2`)
+        .bind(ipHash, since)
+        .first<{ n: number }>();
+      if ((hitsAfter?.n ?? 0) >= WRITE_LIMIT) {
+        return json({ error: "Too many saves from this network. Wait a few minutes." }, 429);
+      }
+      if (parsed.value.kind === "donation" && waitingPetId && goalCents !== null) {
+        const fundedNow = await env.DB.prepare(
+          `SELECT COALESCE(SUM(amount_cents), 0) AS funded_cents
+           FROM ledger WHERE flagged = 0 AND kind = 'donation' AND waiting_pet_id = ?1`,
+        )
+          .bind(waitingPetId)
+          .first<{ funded_cents: number }>();
+        const fundedCents = fundedNow?.funded_cents ?? 0;
+        if (goalCents - fundedCents <= 0) {
+          return json(
+            {
+              ok: false,
+              error: "This pet's 30-day care goal is already funded. Choose another waiting pet.",
+              goalCents,
+              fundedCents,
+              remainingCents: 0,
+            },
+            409,
+          );
+        }
+      }
+      return json({ error: "Could not save that simulated record." }, 500);
+    }
 
-    const fundedAfter =
-      goalCents !== null && parsed.value.kind === "donation" && !flags.flagged
-        ? fundedBefore + (effectiveAmountCents ?? 0)
-        : fundedBefore;
+    const saved = await env.DB.prepare(`SELECT amount_cents, flagged FROM ledger WHERE id = ?1`)
+      .bind(id)
+      .first<{ amount_cents: number | null; flagged: number }>();
+    effectiveAmountCents = saved?.amount_cents ?? effectiveAmountCents;
+    const fundedRow =
+      waitingPetId && goalCents !== null
+        ? await env.DB.prepare(
+            `SELECT COALESCE(SUM(amount_cents), 0) AS funded_cents
+             FROM ledger WHERE flagged = 0 AND kind = 'donation' AND waiting_pet_id = ?1`,
+          )
+            .bind(waitingPetId)
+            .first<{ funded_cents: number }>()
+        : null;
+    const fundedAfter = fundedRow?.funded_cents ?? fundedBefore;
 
     return json({
       ok: true,

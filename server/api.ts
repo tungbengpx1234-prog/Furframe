@@ -278,13 +278,60 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
     duplicate: duplicates.length > 0,
   });
   const id = crypto.randomUUID();
+  const writeId = crypto.randomUUID();
   await q("begin");
   try {
-    await q(
+    const claimed = await q<{ id: string }>(
+      `update form_tokens set used = 1, claim_id = $1
+       where id = $2 and used = 0 and ip_hash = $3
+       returning id`,
+      [writeId, parsed.value.formToken, ipHash],
+    );
+    if (claimed.length !== 1) {
+      await q("rollback");
+      return json({ error: "Open the form again, then submit." }, 400);
+    }
+    const rate = await q<{ write_id: string }>(
+      `insert into rate_hits (ip_hash, created_at, write_id)
+       select $1, $2, $3
+       where (select count(*) from rate_hits where ip_hash = $1 and created_at > $4) < $5
+       returning write_id`,
+      [ipHash, now, writeId, since, WRITE_LIMIT],
+    );
+    if (rate.length !== 1) {
+      await q("rollback");
+      return json({ error: "Too many saves from this network. Wait a few minutes." }, 429);
+    }
+    if (waitingPetId) {
+      await q(`select id from waiting_pets where id = $1 for update`, [waitingPetId]);
+    }
+    const inserted = await q<{ id: string; amount_cents: unknown }>(
       `insert into ledger (
         id, kind, created_at, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
         pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg, waiting_pet_id
-      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+      )
+      select
+        $1, $2, $3, $4,
+        case
+          when $2::text = 'donation' and $18::text is not null then
+            least(
+              $5::integer,
+              greatest(
+                0,
+                (select case when goal_cents > 0 then goal_cents else daily_cost_cents * 30 end from waiting_pets where id = $18::text)
+                - coalesce((select sum(amount_cents) from ledger where flagged = 0 and kind = 'donation' and waiting_pet_id = $18::text), 0)
+              )
+            )
+          else $5::integer
+        end,
+        $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::text
+      where $2::text <> 'donation'
+         or $18::text is null
+         or (
+           (select case when goal_cents > 0 then goal_cents else daily_cost_cents * 30 end from waiting_pets where id = $18::text)
+           - coalesce((select sum(amount_cents) from ledger where flagged = 0 and kind = 'donation' and waiting_pet_id = $18::text), 0)
+         ) > 0
+      returning id, amount_cents`,
       [
         id,
         parsed.value.kind,
@@ -306,18 +353,44 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
         waitingPetId,
       ],
     );
-    await q(`update form_tokens set used = 1 where id = $1`, [parsed.value.formToken]);
-    await q(`insert into rate_hits (ip_hash, created_at) values ($1, $2)`, [ipHash, now]);
+    if (inserted.length !== 1) {
+      await q("rollback");
+      if (parsed.value.kind === "donation" && waitingPetId && goalCents !== null) {
+        const fundedRows = await q<{ funded_cents: unknown }>(
+          `select coalesce(sum(amount_cents), 0) as funded_cents
+           from ledger where flagged = 0 and kind = 'donation' and waiting_pet_id = $1`,
+          [waitingPetId],
+        );
+        const fundedCents = num(fundedRows[0]?.funded_cents);
+        return json(
+          {
+            ok: false,
+            error: "This pet's 30-day care goal is already funded. Choose another waiting pet.",
+            goalCents,
+            fundedCents,
+            remainingCents: 0,
+          },
+          409,
+        );
+      }
+      return json({ error: "Could not save that simulated record." }, 500);
+    }
+    effectiveAmountCents = inserted[0]!.amount_cents == null ? null : num(inserted[0]!.amount_cents);
     await q(`delete from rate_hits where created_at < $1`, [now - 60 * 60 * 1000]);
     await q("commit");
   } catch (error) {
     await q("rollback");
     throw error;
   }
-  const fundedAfter =
-    goalCents !== null && parsed.value.kind === "donation" && !flags.flagged
-      ? fundedBefore + (effectiveAmountCents ?? 0)
-      : fundedBefore;
+  const fundedRowsAfter =
+    waitingPetId && goalCents !== null
+      ? await q<{ funded_cents: unknown }>(
+          `select coalesce(sum(amount_cents), 0) as funded_cents
+           from ledger where flagged = 0 and kind = 'donation' and waiting_pet_id = $1`,
+          [waitingPetId],
+        )
+      : [];
+  const fundedAfter = fundedRowsAfter.length ? num(fundedRowsAfter[0]?.funded_cents) : fundedBefore;
   return json({
     ok: true,
     id,

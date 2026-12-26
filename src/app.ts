@@ -143,6 +143,7 @@ export class App {
   startBusy = false;
   startStatus = "Add 2 to 6 photos of your pet, or try sample photos. Scoring runs on this device.";
   startError = "";
+  startRetryKind: "score" | "upload" | null = null;
   waitingPets: WaitingPet[] = [];
   waitingPetsLoaded = false;
   waitingPetsError = "";
@@ -388,6 +389,7 @@ export class App {
     this.flowMode = "fundraising";
     if (!this.startPetName) this.startPetName = "Sunny";
     this.startError = "";
+    this.startRetryKind = null;
     this.startStatus = "Loading sample photos…";
     this.paintStartPhotos();
     for (const id of ["labrador", "spaniel"]) {
@@ -426,6 +428,7 @@ export class App {
     this.flowMode = "fundraising";
     if (!this.startPetName && sample.id !== "eiffel") this.startPetName = sample.listing.name;
     this.startError = "";
+    this.startRetryKind = null;
     this.startStatus = `Loading ${sample.label}…`;
     this.paintStartPhotos();
     try {
@@ -451,6 +454,7 @@ export class App {
   private async addStartFiles(files: FileList) {
     this.flowMode = "fundraising";
     this.startError = "";
+    this.startRetryKind = null;
     const room = 6 - this.startPhotos.length;
     if (room <= 0) {
       this.startStatus = "Up to 6 photos can be compared at once. Remove one to add another.";
@@ -458,6 +462,7 @@ export class App {
       return;
     }
     const picked = Array.from(files).slice(0, room);
+    const failed: string[] = [];
     for (const file of picked) {
       try {
         const decoded = await decodeImage(file);
@@ -473,16 +478,29 @@ export class App {
           tensor,
         });
       } catch {
-        this.startError = `Could not read ${file.name || "that image"}. Try a JPEG or PNG.`;
+        failed.push(file.name || "that image");
       }
     }
+    if (failed.length) {
+      this.startError = `Could not read ${failed.join(", ")}. Try a JPEG or PNG.`;
+      this.startRetryKind = "upload";
+    }
+    if (this.startPhotos.length === 0) {
+      this.paintStartPhotos(() => this.openStartFilePicker());
+      return;
+    }
     await this.scoreStartPhotos();
+  }
+
+  private openStartFilePicker() {
+    const input = document.getElementById("start-file-input");
+    if (input instanceof HTMLInputElement) input.click();
   }
 
   private async scoreStartPhotos() {
     if (this.startBusy || this.startPhotos.length === 0) return;
     this.startBusy = true;
-    this.startError = "";
+    if (this.startRetryKind !== "upload") this.startError = "";
     this.startStatus = "Scoring photos on this device with the Lite model…";
     this.paintStartPhotos();
     try {
@@ -501,11 +519,16 @@ export class App {
         this.startPhotos.length === 1
           ? "Scored on this device. You can continue with this photo or add more to compare."
           : `Scored ${this.startPhotos.length} photos on this device. You can change your pick anytime.`;
+      if (this.startRetryKind !== "upload") this.startRetryKind = null;
     } catch (err) {
       this.startError = `Could not score photos on this device: ${err instanceof Error ? err.message : "model load failed"}.`;
+      this.startRetryKind = "score";
     } finally {
       this.startBusy = false;
-      this.paintStartPhotos(() => void this.scoreStartPhotos());
+      this.paintStartPhotos(() => {
+        if (this.startRetryKind === "upload") this.openStartFilePicker();
+        else void this.scoreStartPhotos();
+      });
     }
   }
 
@@ -531,9 +554,14 @@ export class App {
     }
     const retryHost = document.getElementById("start-retry-host");
     if (retryHost) {
-      if (this.startError && onRetry) {
-        const btn = h("button", { type: "button", class: "button button-quiet", id: "start-retry" }, "Try again");
-        btn.addEventListener("click", onRetry);
+      const retry = onRetry ?? (this.startRetryKind === "upload" ? () => this.openStartFilePicker() : this.startRetryKind === "score" ? () => void this.scoreStartPhotos() : undefined);
+      if (this.startError && retry) {
+        const btn = h(
+          "button",
+          { type: "button", class: "button button-quiet", id: "start-retry" },
+          this.startRetryKind === "upload" ? "Choose photos again" : "Try again",
+        );
+        btn.addEventListener("click", retry);
         retryHost.replaceChildren(btn);
       } else {
         retryHost.replaceChildren();
@@ -564,8 +592,14 @@ export class App {
 
     const grid = document.getElementById("start-grid");
     if (!grid) return;
+    const active = document.activeElement;
+    const restoreId =
+      active instanceof HTMLElement && (active.id.startsWith("start-select-") || active.id.startsWith("start-remove-") || active.id === "start-retry")
+        ? active.id
+        : null;
     if (this.startPhotos.length === 0) {
       grid.replaceChildren();
+      if (restoreId) document.getElementById(restoreId)?.focus();
       return;
     }
     const nodes = this.startPhotos.map((photo, index) => {
@@ -575,6 +609,7 @@ export class App {
         "button",
         {
           type: "button",
+          id: `start-select-${photo.id}`,
           class: selected ? "button" : "button button-quiet",
           "aria-pressed": selected ? "true" : "false",
           onClick: () => {
@@ -589,6 +624,7 @@ export class App {
         {
           type: "button",
           class: "button button-quiet",
+          id: `start-remove-${photo.id}`,
           onClick: () => this.removeStartPhoto(photo.id),
         },
         "Remove",
@@ -610,6 +646,7 @@ export class App {
       );
     });
     grid.replaceChildren(...nodes);
+    if (restoreId) document.getElementById(restoreId)?.focus();
   }
 
   private async ensureWaitingPets(forceReload = false) {
@@ -1647,7 +1684,7 @@ export class App {
     return this.startPhotos.find((p) => p.id === this.startSelectedId) ?? this.startPhotos[0] ?? null;
   }
 
-  private async fillCard(preview: HTMLElement) {
+  private async fillCard(preview: HTMLElement, restore?: { focusId?: string; announcePet?: boolean }) {
     const useStart = this.flowMode === "fundraising" && this.startPhotos.length > 0;
     const startPhoto = useStart ? this.selectedStartPhoto() : null;
     const coachPhoto = !useStart ? this.photos[this.cover] : null;
@@ -1847,6 +1884,7 @@ export class App {
             h("span", { class: "badge-demo" }, activePet.isLocal ? "Local browser listing" : "Demo listing"),
             h("h2", { id: "waiting-pet-name" }, activePet.name),
             h("p", { class: "hint", id: "waiting-pet-meta" }, `${formatAgeMonths(activePet.ageMonths)} · ${activePet.rescueName}`),
+            h("p", { id: "waiting-pet-live", class: "hint", role: "status", "aria-live": "polite" }, ""),
           ),
         ),
         h("p", { id: "waiting-pet-rate" }, band.sentence),
@@ -1859,6 +1897,7 @@ export class App {
           "div",
           {
             class: "progress-track",
+            id: "waiting-progress",
             role: "progressbar",
             "aria-label": `30-day care funding for ${activePet.name}`,
             "aria-valuenow": String(activePet.fundedCents),
@@ -1885,7 +1924,7 @@ export class App {
               onClick: () => {
                 if (this.waitingPets.length > 1) {
                   this.waitingPetIndex = (this.waitingPetIndex + 1) % this.waitingPets.length;
-                  void this.fillCard(preview);
+                  void this.fillCard(preview, { focusId: "next-waiting-pet", announcePet: true });
                 }
               },
             },
@@ -1916,6 +1955,12 @@ export class App {
         const bar = waitingPanel.querySelector(".progress-fill") as HTMLElement | null;
         if (bar) {
           bar.style.width = `${Math.min(100, Math.round((update.fundedCents / Math.max(1, update.goalCents)) * 100))}%`;
+        }
+        const track = waitingPanel.querySelector(".progress-track");
+        if (track instanceof HTMLElement) {
+          track.setAttribute("aria-valuenow", String(update.fundedCents));
+          track.setAttribute("aria-valuemax", String(update.goalCents));
+          track.setAttribute("aria-valuemin", "0");
         }
         if (update.fundedCents >= update.goalCents) {
           this.waitingPets = selectWaitingOrder(this.waitingPets);
@@ -1958,6 +2003,11 @@ export class App {
         );
       },
     });
+    if (restore?.announcePet) {
+      const live = document.getElementById("waiting-pet-live");
+      if (live) live.textContent = `Now showing ${activePet.name}.`;
+    }
+    if (restore?.focusId) document.getElementById(restore.focusId)?.focus();
   }
 
   private portraitPage(): HTMLElement {

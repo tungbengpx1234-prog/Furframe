@@ -487,6 +487,86 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       assert.equal(await page.eval("document.querySelector('#card-stale') !== null"), true);
     });
 
+    await t.test("(9) Enter on photo select or Show me another pet keeps focus and announces the new pet", async () => {
+      await page.goto("/start");
+      await page.setFiles("#start-file-input", [photo1, photo2]);
+      await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 2 && document.querySelector('#start-grid button[id^=\"start-select-\"]') && !document.getElementById('start-continue')?.disabled", 60000);
+      const selectId = await page.eval<string>(`document.querySelector('#start-grid button[id^="start-select-"][aria-pressed="false"]')?.id || document.querySelector('#start-grid button[id^="start-select-"]')?.id || ""`);
+      assert.ok(selectId, "photo select button should have a stable id");
+      await page.eval(`document.getElementById(${JSON.stringify(selectId)}).focus()`);
+      await page.pressKey("Enter", "Enter", 13, "\r");
+      await page.waitFor(`document.activeElement && document.activeElement.id === ${JSON.stringify(selectId)}`);
+      assert.equal(await page.eval<string>("document.activeElement && document.activeElement.id"), selectId);
+      await page.pressKey("Tab", "Tab", 9);
+      const afterTab = await page.eval<string>("document.activeElement && document.activeElement.id");
+      assert.match(afterTab, /^start-remove-/);
+
+      await page.click("#start-continue");
+      await page.waitFor("location.pathname === '/card' && document.getElementById('next-waiting-pet')");
+      const petBefore = await page.text("#waiting-pet-name");
+      await page.eval("document.getElementById('next-waiting-pet').focus()");
+      await page.pressKey("Enter", "Enter", 13, "\r");
+      await page.waitFor(`document.getElementById('waiting-pet-name')?.textContent !== ${JSON.stringify(petBefore)} && document.activeElement && document.activeElement.id === 'next-waiting-pet'`);
+      assert.equal(await page.eval<string>("document.activeElement && document.activeElement.id"), "next-waiting-pet");
+      const petAfter = await page.text("#waiting-pet-name");
+      assert.notEqual(petAfter, petBefore);
+      assert.match((await page.text("#waiting-pet-live")) || "", new RegExp(`Now showing ${petAfter}`));
+      await page.pressKey("Tab", "Tab", 9);
+      assert.notEqual(await page.eval<string>("document.activeElement && document.activeElement.tagName"), "BODY");
+    });
+
+    await t.test("(10) Two good photos plus a broken JPEG keep the good photos and report the filename", async () => {
+      const broken = join(srvDir, "broken-upload.jpg");
+      await fs.writeFile(broken, "this is not a jpeg");
+      await page.goto("/start");
+      await page.setFiles("#start-file-input", [photo1, photo2, broken]);
+      await page.waitFor(
+        "document.querySelectorAll('#start-grid .start-shot').length === 2 && /Could not read broken-upload\\.jpg/.test(document.getElementById('start-status')?.textContent || '')",
+        60000,
+      );
+      assert.equal(await page.eval<number>("document.querySelectorAll('#start-grid .start-shot').length"), 2);
+      assert.match((await page.text("#start-status")) || "", /broken-upload\.jpg/);
+      assert.equal(await page.eval<boolean>("document.getElementById('start-retry') !== null"), true);
+      assert.equal(await page.eval<boolean>("document.getElementById('start-continue')?.disabled === false"), true);
+
+      await page.setFiles("#start-file-input", [photo1]);
+      await page.waitFor(
+        "document.querySelectorAll('#start-grid .start-shot').length === 3 && !/Could not read/.test(document.getElementById('start-status')?.textContent || '') && /Scored 3 photos/.test(document.getElementById('start-status')?.textContent || '')",
+        60000,
+      );
+    });
+
+    await t.test("(11) Simulated $5 updates progressbar aria-valuenow and aria-valuemax", async () => {
+      await page.goto("/start");
+      await page.setFiles("#start-file-input", [photo1, photo2]);
+      await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 2 && !document.getElementById('start-continue')?.disabled", 60000);
+      await page.click("#start-continue");
+      await page.waitFor("location.pathname === '/card' && document.getElementById('waiting-progress') && document.getElementById('fund-submit')");
+      for (let i = 0; i < 8; i++) {
+        if ((await page.attr("#waiting-progress", "aria-valuenow")) === "0") break;
+        const before = await page.text("#waiting-pet-name");
+        await page.click("#next-waiting-pet");
+        await page.waitFor(`document.getElementById('waiting-pet-name')?.textContent !== ${JSON.stringify(before)}`);
+      }
+      const goalMax = Number(await page.attr("#waiting-progress", "aria-valuemax"));
+      assert.ok(goalMax > 0);
+      assert.equal(await page.attr("#waiting-progress", "aria-valuenow"), "0");
+      await page.eval(`(() => {
+        const five = document.querySelector("input[name='fund-amt'][value='500']");
+        if (!five) throw new Error("missing $5 preset");
+        five.checked = true;
+        five.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await sleep(2100);
+      await page.click("#fund-human");
+      await page.click("#fund-submit");
+      await page.waitFor("document.getElementById('fund-share-link') !== null || /Simulated receipt recorded/.test(document.getElementById('fund-status')?.textContent || '')", 15000);
+      await page.waitFor("document.getElementById('waiting-progress')?.getAttribute('aria-valuenow') === '500'");
+      assert.equal(await page.attr("#waiting-progress", "aria-valuenow"), "500");
+      assert.equal(await page.attr("#waiting-progress", "aria-valuemax"), String(goalMax));
+      assert.match((await page.text("#waiting-pet-goal")) || "", /Funded so far: \$5/);
+    });
+
     await t.test("(8) P1 async: editing listing (Before/fee 37 -> After/fee 88) WHILE score() is awaiting keeps result stale", async () => {
       await page.navTo("/coach");
       await page.waitFor("document.getElementById('score-button') !== null");

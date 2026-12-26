@@ -429,21 +429,13 @@ export default {
       }
     }
 
-    const duplicate = await env.DB.prepare(
-      `SELECT id FROM ledger
-       WHERE ip_hash = ?1 AND kind = ?2 AND pet_name = ?3
-         AND IFNULL(waiting_pet_id, '') = ?4
-         AND IFNULL(amount_cents, -1) = ?5
-         AND created_at > ?6 LIMIT 1`,
-    )
-      .bind(ipHash, parsed.value.kind, parsed.value.petName, waitingPetId ?? "", effectiveAmountCents ?? -1, new Date(since).toISOString())
-      .first<{ id: string }>();
-
+    // Duplicate hold is decided inside the write batch so a matching row cannot
+    // slip in between this check and the ledger insert.
     const flags = heuristicFlags({
       honeypot: parsed.value.honeypot,
       issuedAt: tokenRow.issued_at,
       now,
-      duplicate: Boolean(duplicate),
+      duplicate: false,
     });
 
     const id = crypto.randomUUID();
@@ -481,7 +473,31 @@ export default {
           )
           SELECT
             ?1, ?2, ?3, ?4,
+            amt.amount_cents,
+            ?6, ?7, ?8, ?9, ?10, ?11,
             CASE
+              WHEN ?12 = 1 OR EXISTS (
+                SELECT 1 FROM ledger
+                WHERE ip_hash = ?4 AND kind = ?2 AND pet_name = ?9
+                  AND IFNULL(waiting_pet_id, '') = IFNULL(?18, '')
+                  AND IFNULL(amount_cents, -1) = IFNULL(amt.amount_cents, -1)
+                  AND created_at > ?21
+              ) THEN 1
+              ELSE 0
+            END,
+            CASE
+              WHEN EXISTS (
+                SELECT 1 FROM ledger
+                WHERE ip_hash = ?4 AND kind = ?2 AND pet_name = ?9
+                  AND IFNULL(waiting_pet_id, '') = IFNULL(?18, '')
+                  AND IFNULL(amount_cents, -1) = IFNULL(amt.amount_cents, -1)
+                  AND created_at > ?21
+              ) THEN CASE WHEN IFNULL(?13, '') = '' THEN 'duplicate' ELSE ?13 || ',duplicate' END
+              ELSE ?13
+            END,
+            ?14, ?15, ?16, ?17, ?18
+          FROM (
+            SELECT CASE
               WHEN ?2 = 'donation' AND ?18 IS NOT NULL THEN
                 MIN(
                   ?5,
@@ -492,8 +508,8 @@ export default {
                   )
                 )
               ELSE ?5
-            END,
-            ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
+            END AS amount_cents
+          ) AS amt
           WHERE EXISTS (SELECT 1 FROM form_tokens WHERE id = ?19 AND claim_id = ?20)
             AND EXISTS (SELECT 1 FROM rate_hits WHERE write_id = ?20)
             AND (
@@ -525,6 +541,7 @@ export default {
           waitingPetId,
           parsed.value.formToken,
           writeId,
+          new Date(since).toISOString(),
         ),
         env.DB.prepare(
           `INSERT INTO write_guard (k, v)
@@ -570,10 +587,15 @@ export default {
       return json({ error: "Could not save that simulated record." }, 500);
     }
 
-    const saved = await env.DB.prepare(`SELECT amount_cents, flagged FROM ledger WHERE id = ?1`)
+    const saved = await env.DB.prepare(`SELECT amount_cents, flagged, flag_reasons FROM ledger WHERE id = ?1`)
       .bind(id)
-      .first<{ amount_cents: number | null; flagged: number }>();
+      .first<{ amount_cents: number | null; flagged: number; flag_reasons: string | null }>();
     effectiveAmountCents = saved?.amount_cents ?? effectiveAmountCents;
+    const held = (saved?.flagged ?? flagged) === 1;
+    const reasons = (saved?.flag_reasons ?? flags.reasons.join(","))
+      .split(",")
+      .map((reason) => reason.trim())
+      .filter(Boolean);
     const fundedRow =
       waitingPetId && goalCents !== null
         ? await env.DB.prepare(
@@ -589,8 +611,8 @@ export default {
       ok: true,
       id,
       simulated: true,
-      held: flags.flagged,
-      reasons: flags.reasons,
+      held,
+      reasons,
       rescueName,
       path: parsed.value.kind === "card" ? `/c/${id}` : null,
       waitingPetId,

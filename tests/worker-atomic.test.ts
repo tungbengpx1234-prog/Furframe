@@ -1,6 +1,7 @@
 /**
  * Concurrent Worker write checks for the fundraising ledger:
- * goal sums, single-use form tokens, and the per-network write quota.
+ * goal sums, single-use form tokens, the per-network write quota,
+ * and atomic duplicate holds for the same key with different form tokens.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -33,6 +34,7 @@ async function checkout(
   formToken: string,
   amountCents: number,
   petName: string,
+  waitingPetId = "wait-clove",
 ): Promise<Response> {
   return server.fetch(`${ORIGIN}/api/checkout`, {
     method: "POST",
@@ -40,12 +42,91 @@ async function checkout(
     body: JSON.stringify({
       rescueId: "eastmarket",
       petName,
-      waitingPetId: "wait-clove",
+      waitingPetId,
       amountCents,
       turnstileToken: "test-token",
       formToken,
     }),
   });
+}
+
+async function ipHashFor(ip: string): Promise<string> {
+  const ipHashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`furframe-v1|${ip}`));
+  return [...new Uint8Array(ipHashBuf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+
+type CheckoutBody = {
+  ok: boolean;
+  id: string;
+  held: boolean;
+  reasons: string[];
+  amountCents: number;
+  fundedCents: number;
+};
+
+type LedgerWrite = {
+  id: string;
+  flagged: number;
+  amount_cents: number;
+  flag_reasons: string | null;
+};
+
+async function assertDuplicateHold(
+  env: { DB: D1Database },
+  ip: string,
+  petName: string,
+  waitingPetId: string,
+  amountCents: number,
+  responses: { status: number; body: CheckoutBody }[],
+): Promise<void> {
+  assert.deepEqual(
+    responses.map((row) => row.status),
+    [200, 200],
+  );
+  const heldFlags = responses.map((row) => row.body.held).sort();
+  assert.deepEqual(heldFlags, [false, true], `expected one held and one counted write, got ${JSON.stringify(heldFlags)}`);
+
+  const ipHash = await ipHashFor(ip);
+  const rows = await env.DB.prepare(
+    `SELECT id, flagged, amount_cents, flag_reasons
+     FROM ledger
+     WHERE ip_hash = ?1 AND kind = 'donation' AND pet_name = ?2
+       AND IFNULL(waiting_pet_id, '') = ?3
+       AND IFNULL(amount_cents, -1) = ?4
+     ORDER BY created_at ASC, id ASC`,
+  )
+    .bind(ipHash, petName, waitingPetId, amountCents)
+    .all<LedgerWrite>();
+  const ledgerRows = rows.results ?? [];
+  assert.equal(ledgerRows.length, 2, `expected two ledger rows for the duplicate key, got ${ledgerRows.length}`);
+  assert.equal(ledgerRows.filter((row) => row.flagged === 0).length, 1);
+  assert.equal(ledgerRows.filter((row) => row.flagged === 1).length, 1);
+
+  const unflagged = await env.DB.prepare(
+    `SELECT COALESCE(SUM(amount_cents), 0) AS funded_cents
+     FROM ledger
+     WHERE flagged = 0 AND kind = 'donation' AND ip_hash = ?1 AND pet_name = ?2
+       AND IFNULL(waiting_pet_id, '') = ?3`,
+  )
+    .bind(ipHash, petName, waitingPetId)
+    .first<{ funded_cents: number }>();
+  assert.equal(unflagged?.funded_cents ?? 0, amountCents);
+
+  for (const response of responses) {
+    const saved = ledgerRows.find((row) => row.id === response.body.id);
+    assert.ok(saved, `ledger missing response id ${response.body.id}`);
+    assert.equal(response.body.held, saved!.flagged === 1, "HTTP held flag must match the ledger row");
+    assert.equal(response.body.amountCents, saved!.amount_cents);
+    if (saved!.flagged === 1) {
+      assert.ok(
+        (saved!.flag_reasons ?? "").split(",").includes("duplicate") || response.body.reasons.includes("duplicate"),
+        "held duplicate row must record the duplicate reason",
+      );
+      assert.ok(response.body.reasons.includes("duplicate"));
+    } else {
+      assert.equal(response.body.reasons.includes("duplicate"), false);
+    }
+  }
 }
 
 test("Worker writes stay atomic under concurrent checkout requests", { timeout: 120000 }, async (t) => {
@@ -133,8 +214,7 @@ test("Worker writes stay atomic under concurrent checkout requests", { timeout: 
 
     await t.test("quota 9 accepts at most one more write", async () => {
       const ip = "10.1.2.1";
-      const ipHashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`furframe-v1|${ip}`));
-      const ipHash = [...new Uint8Array(ipHashBuf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+      const ipHash = await ipHashFor(ip);
       const now = Date.now();
       const stmts = [];
       for (let i = 0; i < WRITE_LIMIT - 1; i++) {
@@ -177,6 +257,46 @@ test("Worker writes stay atomic under concurrent checkout requests", { timeout: 
         .bind(ipHash, now - 10 * 60 * 1000)
         .first<{ n: number }>();
       assert.ok((hits?.n ?? 0) <= WRITE_LIMIT, `rate hits ${hits?.n} exceeded ${WRITE_LIMIT}`);
+    });
+
+    await t.test("sequential same-key different-token donations hold the second write", async () => {
+      const ip = "10.1.3.1";
+      const petName = "DupSeq";
+      const waitingPetId = "wait-nori";
+      const amountCents = 100;
+      const tokenA = await getToken(server, ip);
+      const tokenB = await getToken(server, ip);
+      await env.DB.prepare(`UPDATE form_tokens SET issued_at = issued_at - 5000 WHERE id IN (?1, ?2)`).bind(tokenA, tokenB).run();
+      const first = await checkout(server, ip, tokenA, amountCents, petName, waitingPetId);
+      const second = await checkout(server, ip, tokenB, amountCents, petName, waitingPetId);
+      const firstBody = (await first.json()) as CheckoutBody;
+      const secondBody = (await second.json()) as CheckoutBody;
+      assert.equal(firstBody.held, false);
+      assert.equal(secondBody.held, true);
+      await assertDuplicateHold(env, ip, petName, waitingPetId, amountCents, [
+        { status: first.status, body: firstBody },
+        { status: second.status, body: secondBody },
+      ]);
+    });
+
+    await t.test("concurrent same-key different-token donations keep exactly one unflagged row", async () => {
+      const ip = "10.1.4.1";
+      const petName = "DupRace";
+      const waitingPetId = "wait-nori";
+      const amountCents = 100;
+      const tokenA = await getToken(server, ip);
+      const tokenB = await getToken(server, ip);
+      await env.DB.prepare(`UPDATE form_tokens SET issued_at = issued_at - 5000 WHERE id IN (?1, ?2)`).bind(tokenA, tokenB).run();
+      const [a, b] = await Promise.all([
+        checkout(server, ip, tokenA, amountCents, petName, waitingPetId),
+        checkout(server, ip, tokenB, amountCents, petName, waitingPetId),
+      ]);
+      const aBody = (await a.json()) as CheckoutBody;
+      const bBody = (await b.json()) as CheckoutBody;
+      await assertDuplicateHold(env, ip, petName, waitingPetId, amountCents, [
+        { status: a.status, body: aBody },
+        { status: b.status, body: bBody },
+      ]);
     });
   } finally {
     await server.close();

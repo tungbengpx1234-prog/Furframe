@@ -21,6 +21,7 @@ export type WriteBody = {
   p30?: unknown;
   waitBand?: unknown;
   photoJpeg?: unknown;
+  waitingPetId?: unknown;
   turnstileToken?: unknown;
   formToken?: unknown;
   honeypot?: unknown;
@@ -40,6 +41,7 @@ export type CleanWrite = {
   p30: number | null;
   waitBand: string;
   photoJpeg: string | null;
+  waitingPetId: string | null;
   turnstileToken: string;
   formToken: string;
   honeypot: string;
@@ -73,6 +75,9 @@ export function parseWrite(body: WriteBody): { ok: true; value: CleanWrite } | {
   const turnstileToken = text(body.turnstileToken, 2048);
   const formToken = text(body.formToken, 80);
   if (!turnstileToken || !formToken) return { ok: false, error: "The bot check did not finish. Wait for it and try again." };
+
+  const rawWaitingId = text(body.waitingPetId, 60);
+  const waitingPetId = rawWaitingId && /^[a-z0-9_-]+$/i.test(rawWaitingId) ? rawWaitingId : null;
 
   let amountCents: number | null = null;
   let cadence: "monthly" | "once" | null = null;
@@ -128,26 +133,23 @@ export function parseWrite(body: WriteBody): { ok: true; value: CleanWrite } | {
       p30,
       waitBand,
       photoJpeg,
+      waitingPetId,
       turnstileToken,
       formToken,
-      honeypot: typeof body.honeypot === "string" ? body.honeypot : "",
+      honeypot: text(body.honeypot, 120),
     },
   };
 }
 
 export function heuristicFlags(input: {
   honeypot: string;
-  issuedAt: number | null;
+  issuedAt: number;
   now: number;
   duplicate: boolean;
 }): FlagSet {
   const reasons: string[] = [];
-  if (input.honeypot.trim()) reasons.push("honeypot");
-  if (input.issuedAt === null) reasons.push("missing-token");
-  else if (input.now - input.issuedAt < FAST_MS) reasons.push("too-fast");
-  else if (input.issuedAt > input.now + 60_000 || input.now - input.issuedAt > 24 * 60 * 60 * 1000) {
-    reasons.push("stale-token");
-  }
+  if (input.honeypot) reasons.push("honeypot");
+  if (input.now - input.issuedAt < FAST_MS) reasons.push("too-fast");
   if (input.duplicate) reasons.push("duplicate");
   return { flagged: reasons.length > 0, reasons };
 }

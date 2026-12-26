@@ -1,0 +1,531 @@
+/**
+ * Headless Chrome browser checks for the new 5-step fundraising flow (Issue #18 / THIET_KE_LUONG.md):
+ * - Full 5-step flow with 2 unseen photos at 390px viewport in < 60s after model loads
+ * - Skip donation still downloads free card & shared /c/:id does NOT say "is helping feed"
+ * - Changing photo or waiting pet updates every text and number on the card (P1 guard)
+ * - Every money screen clearly states simulated / "Demo payment. No money moves."
+ * - Keyboard-only & screen-reader accessibility (AX tree + keyboard navigation)
+ * - Mid-flow network failure shows Try again button and recovers
+ * - /rescue browser-local intake scores on-device and appears in /card without leaking to public /api/waiting-pets
+ */
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import sharp from "sharp";
+
+const CHROME = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find(
+  (p) => p && existsSync(p),
+);
+const PORT = 4193;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+class Page {
+  private id = 0;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  listeners: ((msg: any) => void)[] = [];
+  private ws: WebSocket;
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+  }
+
+  static async open(url: string): Promise<Page> {
+    const ws = new WebSocket(url);
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error("CDP socket failed"));
+    });
+    const page = new Page(ws);
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(String(event.data));
+      if (msg.id && page.pending.has(msg.id)) {
+        const p = page.pending.get(msg.id)!;
+        page.pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message));
+        else p.resolve(msg.result);
+      } else if (msg.method) {
+        for (const listener of page.listeners) listener(msg);
+      }
+    };
+    return page;
+  }
+
+  send(method: string, params: Record<string, unknown> = {}): Promise<any> {
+    const id = ++this.id;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+  }
+
+  async eval<T = any>(expression: string): Promise<T> {
+    const result = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text + " " + (result.exceptionDetails.exception?.description ?? ""));
+    return result.result.value as T;
+  }
+
+  async waitFor(expression: string, timeout = 60000): Promise<void> {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      try {
+        if (await this.eval(`Boolean(${expression})`)) return;
+      } catch {
+        /* navigation in progress */
+      }
+      await sleep(150);
+    }
+    throw new Error(`Timed out waiting for: ${expression}`);
+  }
+
+  async goto(path: string) {
+    await this.send("Page.navigate", { url: BASE + path });
+    await this.waitFor("document.readyState === 'complete' && document.querySelector('h1')");
+  }
+
+  async navTo(path: string) {
+    await this.click(`nav a[href="${path}"]`);
+    await this.waitFor(`location.pathname === ${JSON.stringify(path)} && document.querySelector('h1')`);
+  }
+
+  async click(selector: string) {
+    const ok = await this.eval<boolean>(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return false;
+      el.click();
+      return true;
+    })()`);
+    assert.ok(ok, `No element matching ${selector}`);
+  }
+
+  async setFiles(selector: string, files: string[]) {
+    const doc = await this.send("DOM.getDocument", { depth: -1 });
+    const q = await this.send("DOM.querySelector", { nodeId: doc.root.nodeId, selector });
+    assert.ok(q.nodeId, `File input not found: ${selector}`);
+    await this.send("DOM.setFileInputFiles", { nodeId: q.nodeId, files });
+  }
+
+  async pressKey(key: string, code: string, vk: number, text?: string) {
+    for (const type of ["keyDown", "keyUp"]) {
+      await this.send("Input.dispatchKeyEvent", {
+        type,
+        key,
+        code,
+        windowsVirtualKeyCode: vk,
+        nativeVirtualKeyCode: vk,
+        text: type === "keyDown" ? text : undefined,
+      });
+    }
+  }
+
+  text(selector: string) {
+    return this.eval<string | null>(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? null`);
+  }
+
+  attr(selector: string, name: string) {
+    return this.eval<string | null>(`document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(name)}) ?? null`);
+  }
+
+  path() {
+    return this.eval<string>("location.pathname");
+  }
+
+  private intercept: { part: string; left: number; seen: number } | null = null;
+  private interceptInstalled = false;
+
+  async failRequests(part: string, times: number) {
+    const rule = { part, left: times, seen: 0 };
+    this.intercept = rule;
+    if (!this.interceptInstalled) {
+      this.interceptInstalled = true;
+      this.listeners.push((msg) => {
+        if (msg.method !== "Fetch.requestPaused") return;
+        const { requestId, request } = msg.params;
+        const active = this.intercept;
+        if (active && request.url.includes(active.part) && active.left > 0) {
+          active.left -= 1;
+          active.seen += 1;
+          void this.send("Fetch.failRequest", { requestId, errorReason: "Failed" }).catch(() => undefined);
+        } else {
+          void this.send("Fetch.continueRequest", { requestId }).catch(() => undefined);
+        }
+      });
+      await this.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    }
+    return () => rule.seen;
+  }
+
+  close() {
+    this.ws.close();
+  }
+}
+
+async function launchChrome(): Promise<{ proc: ChildProcess; port: number; dir: string }> {
+  const dir = mkdtempSync(join(tmpdir(), "furframe-fund-chrome-"));
+  const port = 9400 + Math.floor(Math.random() * 400);
+  const proc = spawn(
+    CHROME!,
+    ["--headless=new", "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`, "about:blank"],
+    { stdio: "ignore" },
+  );
+  for (let i = 0; i < 80; i++) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/version`);
+      if (res.ok) return { proc, port, dir };
+    } catch {
+      /* starting */
+    }
+    await sleep(250);
+  }
+  proc.kill();
+  throw new Error("Chrome did not start");
+}
+
+async function newPage(port: number): Promise<Page> {
+  const res = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" });
+  const target = (await res.json()) as { webSocketDebuggerUrl: string };
+  const page = await Page.open(target.webSocketDebuggerUrl);
+  await page.send("Page.enable");
+  await page.send("Runtime.enable");
+  await page.send("DOM.enable");
+  await page.send("Network.enable");
+  await page.send("Network.setBypassServiceWorker", { bypass: true });
+  // Mobile 390px viewport per Codex acceptance criteria
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 2,
+    mobile: true,
+  });
+  return page;
+}
+
+const skip = !CHROME
+  ? "Chrome not found"
+  : !existsSync(new URL("../dist/index.html", import.meta.url)) || !existsSync(new URL("../build/server.mjs", import.meta.url))
+    ? "build missing: run npm run build"
+    : false;
+
+test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simulated notices, keyboard/AX, network retry, /rescue)", { skip, timeout: 600000 }, async (t) => {
+  const repoRoot = process.cwd();
+  const srvDir = mkdtempSync(join(tmpdir(), "furframe-fund-srv-"));
+  symlinkSync(join(repoRoot, "dist"), join(srvDir, "dist"));
+  symlinkSync(join(repoRoot, "migrations"), join(srvDir, "migrations"));
+  symlinkSync(join(repoRoot, "build"), join(srvDir, "build"));
+  symlinkSync(join(repoRoot, "node_modules"), join(srvDir, "node_modules"));
+
+  // Generate 2 unseen JPEG files (not from /samples/) to test uploading 2 unfamiliar photos
+  const photo1 = join(srvDir, "unseen-a.jpg");
+  const photo2 = join(srvDir, "unseen-b.jpg");
+  await sharp({ create: { width: 320, height: 240, channels: 3, background: { r: 210, g: 165, b: 120 } } })
+    .jpeg({ quality: 85 })
+    .toFile(photo1);
+  await sharp({ create: { width: 320, height: 240, channels: 3, background: { r: 95, g: 130, b: 165 } } })
+    .jpeg({ quality: 85 })
+    .toFile(photo2);
+
+  const server = spawn(process.execPath, [join(srvDir, "build/server.mjs")], {
+    cwd: srvDir,
+    env: { ...process.env, PORT: String(PORT), HOST: "127.0.0.1" },
+    stdio: "ignore",
+  });
+  let ready = false;
+  for (let i = 0; i < 80; i++) {
+    try {
+      const r = await fetch(`${BASE}/api/health`);
+      if (r.ok) { ready = true; break; }
+    } catch {
+      /* starting */
+    }
+    await sleep(200);
+  }
+  assert.ok(ready, "test server did not start on " + BASE);
+  const chrome = await launchChrome();
+  const page = await newPage(chrome.port);
+
+  try {
+    await t.test("(1) Full 5-step flow with 2 unseen photos at 390px in < 60s after model loads", async () => {
+      await page.goto("/");
+      assert.equal(await page.text("h1"), "Turn your pet's best photo into a month of care for a pet still waiting.");
+      assert.match((await page.text(".lede")) || "", /Add a few photos. FurFrame picks the strongest one on your device/);
+      assert.equal(await page.text("#home-add-photos"), "Add my pet's photos");
+      assert.equal(await page.text("#home-try-samples"), "Try it with sample photos");
+      assert.equal(await page.text("#home-rescue-link"), "I work with a rescue");
+
+      // Check no horizontal overflow on 390px
+      const overflowHome = await page.eval<boolean>("document.documentElement.scrollWidth > document.documentElement.clientWidth + 2");
+      assert.equal(overflowHome, false, "home page must not overflow 390px viewport");
+
+      await page.click("#home-add-photos");
+      await page.waitFor("location.pathname === '/start'");
+      assert.equal(await page.text("#start-privacy-note"), "Your photos stay on this device unless you publish a card.");
+
+      await page.eval(`(() => {
+        const input = document.getElementById("start-pet-name");
+        input.value = "Mochi";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+
+      // Upload 2 unseen photos (retry model download if headless Chrome cancels a parallel WASM fetch, matching demo-browser.test.ts)
+      await page.setFiles("#start-file-input", [photo1, photo2]);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await page.waitFor(
+          "(document.getElementById('start-gap-label') !== null && !document.getElementById('start-continue')?.disabled) || document.getElementById('start-retry') !== null",
+          60000,
+        );
+        const hasRetry = await page.eval<boolean>("document.getElementById('start-retry') !== null");
+        if (!hasRetry) break;
+        await page.click("#start-retry");
+        await sleep(200);
+      }
+      await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 2 && document.getElementById('start-gap-label') !== null && !document.getElementById('start-continue')?.disabled", 60000);
+
+      // Start timer AFTER model has loaded & scored
+      const t0 = Date.now();
+      const gapText = (await page.text("#start-gap-label")) || "";
+      assert.match(gapText, /Too close to call. Pick the one you like.|Slightly stronger|Stronger photo/);
+
+      await page.click("#start-continue");
+      await page.waitFor("location.pathname === '/card' && document.getElementById('waiting-pet-card') && document.getElementById('fund-submit')");
+
+      // Verify exact copy & no raw percentage on waiting pet rate
+      const rateText = (await page.text("#waiting-pet-rate")) || "";
+      assert.match(rateText, /^Likely to wait. In past listings like this, about [13457] in 10 were still waiting after 100 days.$/);
+      assert.ok(!rateText.includes("%"), "must not show raw percentage");
+      assert.match((await page.text("#waiting-pet-goal")) || "", /30 days of care: \$\d+. Funded so far: \$0./);
+      assert.equal(await page.text("#demo-payment-note"), "Demo payment. No money moves.");
+      assert.equal(await page.text("#card-download"), "Download card (free)");
+
+      // Check 390px overflow on /card
+      const overflowCard = await page.eval<boolean>("document.documentElement.scrollWidth > document.documentElement.clientWidth + 2");
+      assert.equal(overflowCard, false, "/card must not overflow 390px viewport");
+
+      const petNameOnCard = (await page.text("#waiting-pet-name")) || "";
+      assert.ok(petNameOnCard.length > 0);
+
+      // Wait 2.1s so the anti-bot too-fast check passes naturally, then submit simulated gift
+      await sleep(2100);
+      await page.click("#fund-human");
+      await page.click("#fund-submit");
+      await page.waitFor("document.getElementById('fund-share-link') !== null", 15000);
+
+      // Progress updated on /card
+      assert.match((await page.text("#waiting-pet-goal")) || "", /Funded so far: \$3./);
+
+      // Open /c/:id
+      await page.click("#fund-share-link");
+      await page.waitFor("location.pathname.startsWith('/c/') && document.getElementById('share-helping-line') !== null", 15000);
+      assert.equal(await page.text("#share-helping-line"), `Mochi is helping feed ${petNameOnCard}`);
+      assert.equal(await page.text("#share-make-one"), "Make one for your pet");
+
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed < 60_000, `Flow took ${elapsed}ms, must be under 60000ms`);
+    });
+
+    await t.test("(2) Skipping donation still downloads card for free and /c/:id does NOT say 'is helping feed'", async () => {
+      await page.navTo("/card");
+      await page.waitFor("document.getElementById('card-download') && document.getElementById('fund-skip')");
+      const href = (await page.attr("#card-download", "href")) || "";
+      assert.ok(href.startsWith("data:image/png;base64,"), "free download must always be ready before donating");
+
+      await sleep(2100);
+      await page.click("#fund-skip");
+      await page.waitFor("document.getElementById('publish-free-card') !== null");
+      await page.click("#publish-free-card");
+      await page.waitFor("document.getElementById('free-share-link') !== null", 15000);
+      await page.click("#free-share-link");
+      await page.waitFor("location.pathname.startsWith('/c/') && document.getElementById('share-make-one') !== null", 15000);
+
+      const helping = await page.eval<boolean>("document.getElementById('share-helping-line') !== null");
+      assert.equal(helping, false, "skipped card must not render #share-helping-line");
+      const bodyText = await page.eval<string>("document.body.innerText");
+      assert.ok(!/is helping feed/i.test(bodyText), "skipped card must not contain 'is helping feed'");
+    });
+
+    await t.test("(3) Changing waiting pet or photo updates every text and number on the card", async () => {
+      await page.navTo("/card");
+      await page.waitFor("document.getElementById('next-waiting-pet') && document.getElementById('card-canvas')");
+      const pet1 = await page.text("#waiting-pet-name");
+      const label1 = (await page.attr("#card-canvas", "aria-label")) || "";
+      const story1 = (await page.text("#card-summary-story")) || "";
+
+      await page.click("#next-waiting-pet");
+      await page.waitFor(`document.getElementById('waiting-pet-name')?.textContent !== ${JSON.stringify(pet1)}`);
+      const pet2 = await page.text("#waiting-pet-name");
+      const label2 = (await page.attr("#card-canvas", "aria-label")) || "";
+      const story2 = (await page.text("#card-summary-story")) || "";
+
+      assert.notEqual(pet2, pet1);
+      assert.ok(label2.includes(pet2!), "canvas aria-label must update to the new waiting pet");
+      assert.notEqual(story2, story1);
+
+      // Switch uploaded photo on /card
+      const appealBefore = await page.text("#card-summary-appeal");
+      const switched = await page.eval<boolean>(`(() => {
+        const btn = [...document.querySelectorAll("#card-photo-switcher button")].find((b) => b.getAttribute("aria-pressed") === "false");
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      assert.ok(switched, "second photo button should exist in #card-photo-switcher");
+      await sleep(300);
+      const label3 = (await page.attr("#card-canvas", "aria-label")) || "";
+      const appealAfter = await page.text("#card-summary-appeal");
+      assert.ok(appealBefore && appealAfter && label3.includes(appealAfter), "card canvas label must match updated photo summary");
+    });
+
+    await t.test("(4) Every money screen states it is simulated, and keyboard + AX tree work end-to-end", async () => {
+      for (const route of ["/", "/card", "/impact"]) {
+        await page.navTo(route);
+        const text = await page.eval<string>("document.body.innerText");
+        assert.match(text, /Simulated|Demo payment\. No money moves\./i, `route ${route} must state simulated`);
+      }
+
+      // Keyboard navigation: focus Why this pet? summary and press Enter, verify <details> opens; check AX tree
+      await page.navTo("/card");
+      await page.waitFor("document.querySelector('#why-this-pet summary') && document.getElementById('card-canvas')");
+      await page.eval("document.querySelector('#why-this-pet summary').focus()");
+      await page.pressKey("Enter", "Enter", 13, "\r");
+      await page.waitFor("document.getElementById('why-this-pet')?.open === true");
+
+      await page.send("Accessibility.enable");
+      const ax = await page.send("Accessibility.getFullAXTree");
+      const imgNode = ax.nodes.find((n: any) => (n.role?.value === "image" || n.role?.value === "img") && String(n.name?.value || "").includes("Mochi"));
+      const progNode = ax.nodes.find((n: any) => n.role?.value === "progressbar");
+      assert.ok(imgNode, "AX tree must expose card canvas image with pet name");
+      assert.ok(progNode, "AX tree must expose waiting pet progressbar");
+
+      // Also verify /portrait clearly states simulated
+      await page.goto("/portrait");
+      const portraitText = await page.eval<string>("document.body.innerText");
+      assert.match(portraitText, /simulated/i, "/portrait must state simulated");
+    });
+
+    await t.test("(5) Mid-flow network failure shows Try again button and recovers", async () => {
+      // Fresh page load so waitingPetsLoaded is false and /api/waiting-pets is fetched when entering /card
+      await page.goto("/start");
+      await page.setFiles("#start-file-input", [photo1]);
+      await page.waitFor("document.querySelectorAll('#start-grid .start-shot').length === 1 && !document.getElementById('start-continue')?.disabled", 60000);
+      const seenWait = await page.failRequests("/api/waiting-pets", 1);
+      await page.click("#start-continue");
+      await page.waitFor("location.pathname === '/card' && document.getElementById('waiting-retry') !== null", 15000);
+      assert.ok(seenWait() >= 1);
+      await page.click("#waiting-retry");
+      await page.waitFor("document.getElementById('waiting-retry') === null && document.getElementById('waiting-pet-card') !== null", 15000);
+
+      // Simulate network failure on /api/checkout
+      const seenCheckout = await page.failRequests("/api/checkout", 1);
+      await sleep(2100);
+      await page.click("#fund-human");
+      await page.click("#fund-submit");
+      await page.waitFor("document.getElementById('fund-retry') !== null", 15000);
+      assert.ok(seenCheckout() >= 1);
+      await page.click("#fund-retry");
+      await page.waitFor("document.getElementById('fund-share-link') !== null || /Simulated receipt recorded/.test(document.getElementById('fund-status')?.textContent || '')", 15000);
+    });
+
+    await t.test("(6) /rescue scores a browser-local listing on-device and keeps it local (not in /api/waiting-pets)", async () => {
+      await page.goto("/rescue");
+      await page.waitFor("document.getElementById('rescue-intake-form') && document.querySelectorAll('.rescue-item').length >= 8");
+      await page.eval(`(() => {
+        document.getElementById("rescue-name").value = "LocalMaple";
+        document.getElementById("rescue-age").value = "75";
+        document.getElementById("rescue-daily-cost").value = "4";
+        document.getElementById("rescue-desc").value = "Gentle senior rescue dog waiting for a calm home.";
+      })()`);
+      await page.click("#rescue-submit");
+      await page.waitFor("/Added LocalMaple to your local browser list/.test(document.getElementById('rescue-status')?.textContent || '')", 60000);
+      const listText = (await page.text("#rescue-ranked-list")) || "";
+      assert.ok(listText.includes("LocalMaple"));
+      assert.ok(listText.includes("Local browser listing"));
+
+      // Verify public /api/waiting-pets does NOT contain LocalMaple
+      const apiRes = await fetch(`${BASE}/api/waiting-pets`);
+      const apiJson = (await apiRes.json()) as { pets: { name: string }[] };
+      assert.ok(!apiJson.pets.some((p) => p.name === "LocalMaple"), "browser-local listing must not enter public server list");
+    });
+
+    await t.test("(7) P1 async: changing cover photo WHILE score() is awaiting keeps result stale (never fresh)", async () => {
+      // Fresh load on /coach so ONNX model load gives a deterministic async window, or intercept /models/adoption_text_model.json
+      await page.goto("/judges");
+      await page.eval(`(() => {
+        const b = [...document.querySelectorAll("button")].find((n) => (n.textContent || "").trim() === "Score Labrador portrait");
+        b?.click();
+      })()`);
+      await page.waitFor("location.pathname === '/coach' && document.getElementById('appeal-value') !== null", 60000);
+
+      // Add a second photo (Not a pet / Eiffel)
+      await page.eval(`(() => {
+        const b = [...document.querySelectorAll("button")].find((n) => (n.textContent || "").trim() === "Not a pet");
+        b?.click();
+      })()`);
+      await page.waitFor("document.querySelectorAll('#photo-strip figure').length === 2", 15000);
+
+      // Start scoring, and IMMEDIATELY while score() is in-flight (#score-button disabled), click Make cover on the 2nd photo!
+      await page.eval(`(() => {
+        const scoreBtn = document.getElementById("score-button");
+        scoreBtn.click();
+        const makeCover = [...document.querySelectorAll("#photo-strip figure")][1]?.querySelector("button");
+        if (!makeCover) throw new Error("Make cover button missing");
+        makeCover.click();
+      })()`);
+
+      // Wait until score() finishes (#score-button re-enabled)
+      await page.waitFor("!document.getElementById('score-button')?.disabled", 60000);
+
+      // Result MUST be stale (no #appeal-value shown, #stale-results shown), NEVER tagged fresh with the new cover!
+      assert.equal(await page.eval("document.querySelector('#appeal-value') === null"), true, "mid-flight cover change must NOT display old appeal as fresh");
+      assert.equal(await page.eval("document.querySelector('#stale-results') !== null"), true, "mid-flight cover change must show stale results notice");
+
+      // Navigate to /card and confirm card is also stale (Not scored + #card-stale)
+      await page.navTo("/card");
+      await page.waitFor("document.getElementById('card-summary-appeal') !== null");
+      assert.equal(await page.text("#card-summary-appeal"), "Not scored");
+      assert.equal(await page.eval("document.querySelector('#card-stale') !== null"), true);
+    });
+
+    await t.test("(8) P1 async: editing listing (Before/fee 37 -> After/fee 88) WHILE score() is awaiting keeps result stale", async () => {
+      await page.navTo("/coach");
+      await page.waitFor("document.getElementById('score-button') !== null");
+
+      // Set initial listing Before / fee 37
+      await page.eval(`(() => {
+        const name = document.getElementById("pet-name");
+        const fee = document.getElementById("fee");
+        if (name) { name.value = "Before"; name.dispatchEvent(new Event("input", { bubbles: true })); }
+        if (fee) { fee.value = "37"; fee.dispatchEvent(new Event("input", { bubbles: true })); }
+      })()`);
+
+      // Click Score on this device, and IMMEDIATELY while score() is awaiting, mutate listing to After / fee 88
+      await page.eval(`(() => {
+        document.getElementById("score-button").click();
+        const name = document.getElementById("pet-name");
+        const fee = document.getElementById("fee");
+        if (name) { name.value = "After"; name.dispatchEvent(new Event("input", { bubbles: true })); }
+        if (fee) { fee.value = "88"; fee.dispatchEvent(new Event("input", { bubbles: true })); }
+      })()`);
+
+      await page.waitFor("!document.getElementById('score-button')?.disabled", 60000);
+
+      // Must be stale, NOT fresh!
+      assert.equal(await page.eval("document.querySelector('#appeal-value') === null"), true, "mid-flight listing edit must NOT display old score as fresh");
+      assert.equal(await page.eval("document.querySelector('#stale-results') !== null"), true, "mid-flight listing edit must show stale notice");
+      assert.match((await page.text("#results")) || "", /listing changed after the last score/);
+
+      await page.navTo("/card");
+      await page.waitFor("document.getElementById('card-summary-appeal') !== null");
+      assert.equal(await page.text("#card-summary-appeal"), "Not scored");
+      assert.equal(await page.eval("document.querySelector('#card-stale') !== null"), true);
+    });
+  } finally {
+    page.close();
+    chrome.proc.kill();
+    server.kill();
+    await sleep(200);
+    rmSync(chrome.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(srvDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

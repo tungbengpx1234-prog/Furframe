@@ -65,6 +65,18 @@ Existing CI tests that still apply were kept. Updates:
 `npm run build`: pass  
 `npm test`: **54 pass, 0 fail, 0 skip**
 
+## Codex round 1 fixes
+
+Review: tung-ai-lab issue #18 comment 8105061419. Content pin for this fix: `16d47b6bb88d8145bf74e64bc8661aaf7811d6ed`.
+
+P1: gift/skip completion now checks the card generation before writing `cardOutcome`. A finished gift A still updates Nori’s funded total, and card B after Start over still mounts Help feed and Skip.
+
+P2: Skip still sends amount 0. The form amount selected before Skip is captured separately and restored on both HTTP 500 and throw.
+
+Red then green: `tests/narrow-card-r2.test.ts` (P1 gift, P1 skip, P2 500, P2 throw).
+
+After these fixes: `src/app.ts` 2591 lines, `src/money.ts` 689 lines. `npm test`: **59 pass, 0 fail, 0 skip**.
+
 ## Open items
 
 - After a successful gift or skip, `/card` has no second gift form; Start over is required

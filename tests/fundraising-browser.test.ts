@@ -487,6 +487,40 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       assert.equal(await page.eval("document.querySelector('#card-stale') !== null"), true);
     });
 
+    await t.test("(8) P1 async: editing listing (Before/fee 37 -> After/fee 88) WHILE score() is awaiting keeps result stale", async () => {
+      await page.navTo("/coach");
+      await page.waitFor("document.getElementById('score-button') !== null");
+
+      // Set initial listing Before / fee 37
+      await page.eval(`(() => {
+        const name = document.getElementById("pet-name");
+        const fee = document.getElementById("fee");
+        if (name) { name.value = "Before"; name.dispatchEvent(new Event("input", { bubbles: true })); }
+        if (fee) { fee.value = "37"; fee.dispatchEvent(new Event("input", { bubbles: true })); }
+      })()`);
+
+      // Click Score on this device, and IMMEDIATELY while score() is awaiting, mutate listing to After / fee 88
+      await page.eval(`(() => {
+        document.getElementById("score-button").click();
+        const name = document.getElementById("pet-name");
+        const fee = document.getElementById("fee");
+        if (name) { name.value = "After"; name.dispatchEvent(new Event("input", { bubbles: true })); }
+        if (fee) { fee.value = "88"; fee.dispatchEvent(new Event("input", { bubbles: true })); }
+      })()`);
+
+      await page.waitFor("!document.getElementById('score-button')?.disabled", 60000);
+
+      // Must be stale, NOT fresh!
+      assert.equal(await page.eval("document.querySelector('#appeal-value') === null"), true, "mid-flight listing edit must NOT display old score as fresh");
+      assert.equal(await page.eval("document.querySelector('#stale-results') !== null"), true, "mid-flight listing edit must show stale notice");
+      assert.match((await page.text("#results")) || "", /listing changed after the last score/);
+
+      await page.navTo("/card");
+      await page.waitFor("document.getElementById('card-summary-appeal') !== null");
+      assert.equal(await page.text("#card-summary-appeal"), "Not scored");
+      assert.equal(await page.eval("document.querySelector('#card-stale') !== null"), true);
+    });
+
     await t.test("(9) Enter on photo select or Show me another pet keeps focus and announces the new pet", async () => {
       await page.goto("/start");
       await page.setFiles("#start-file-input", [photo1, photo2]);
@@ -521,7 +555,7 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       await page.goto("/start");
       await page.setFiles("#start-file-input", [photo1, photo2, broken]);
       await page.waitFor(
-        "document.querySelectorAll('#start-grid .start-shot').length === 2 && /Could not read broken-upload\\.jpg/.test(document.getElementById('start-status')?.textContent || '')",
+        "document.querySelectorAll('#start-grid .start-shot').length === 2 && /Could not read broken-upload\\.jpg/.test(document.getElementById('start-status')?.textContent || '') && document.getElementById('start-retry') !== null && document.getElementById('start-continue')?.disabled === false",
         60000,
       );
       assert.equal(await page.eval<number>("document.querySelectorAll('#start-grid .start-shot').length"), 2);
@@ -565,40 +599,6 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       assert.equal(await page.attr("#waiting-progress", "aria-valuenow"), "500");
       assert.equal(await page.attr("#waiting-progress", "aria-valuemax"), String(goalMax));
       assert.match((await page.text("#waiting-pet-goal")) || "", /Funded so far: \$5/);
-    });
-
-    await t.test("(8) P1 async: editing listing (Before/fee 37 -> After/fee 88) WHILE score() is awaiting keeps result stale", async () => {
-      await page.navTo("/coach");
-      await page.waitFor("document.getElementById('score-button') !== null");
-
-      // Set initial listing Before / fee 37
-      await page.eval(`(() => {
-        const name = document.getElementById("pet-name");
-        const fee = document.getElementById("fee");
-        if (name) { name.value = "Before"; name.dispatchEvent(new Event("input", { bubbles: true })); }
-        if (fee) { fee.value = "37"; fee.dispatchEvent(new Event("input", { bubbles: true })); }
-      })()`);
-
-      // Click Score on this device, and IMMEDIATELY while score() is awaiting, mutate listing to After / fee 88
-      await page.eval(`(() => {
-        document.getElementById("score-button").click();
-        const name = document.getElementById("pet-name");
-        const fee = document.getElementById("fee");
-        if (name) { name.value = "After"; name.dispatchEvent(new Event("input", { bubbles: true })); }
-        if (fee) { fee.value = "88"; fee.dispatchEvent(new Event("input", { bubbles: true })); }
-      })()`);
-
-      await page.waitFor("!document.getElementById('score-button')?.disabled", 60000);
-
-      // Must be stale, NOT fresh!
-      assert.equal(await page.eval("document.querySelector('#appeal-value') === null"), true, "mid-flight listing edit must NOT display old score as fresh");
-      assert.equal(await page.eval("document.querySelector('#stale-results') !== null"), true, "mid-flight listing edit must show stale notice");
-      assert.match((await page.text("#results")) || "", /listing changed after the last score/);
-
-      await page.navTo("/card");
-      await page.waitFor("document.getElementById('card-summary-appeal') !== null");
-      assert.equal(await page.text("#card-summary-appeal"), "Not scored");
-      assert.equal(await page.eval("document.querySelector('#card-stale') !== null"), true);
     });
   } finally {
     page.close();

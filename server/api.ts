@@ -185,6 +185,8 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
   if (url.pathname === "/api/pledge") body.kind = "pledge";
   if (url.pathname === "/api/checkout") body.kind = "donation";
   if (url.pathname === "/api/cards") body.kind = "card";
+  const idempotencyKey = url.pathname === "/api/checkout" ? readIdempotencyKey(body) : null;
+  if (idempotencyKey === false) return json({ error: "The idempotency key is not valid." }, 400);
   const parsed = parseWrite(body);
   if (!parsed.ok) return json({ error: parsed.error }, 400);
 
@@ -198,6 +200,10 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
   }
 
   const ipHash = await hashIp(ip);
+  if (idempotencyKey) {
+    const previous = await previousCheckout(q, idempotencyKey);
+    if (previous) return previous;
+  }
   const now = Date.now();
   const since = now - WRITE_WINDOW_MS;
   const hits = await q<{ n: unknown }>(`select count(*) as n from rate_hits where ip_hash = $1 and created_at > $2`, [ipHash, since]);
@@ -281,6 +287,22 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
   const writeId = crypto.randomUUID();
   await q("begin");
   try {
+    if (idempotencyKey) {
+      // Reserve the key inside the same transaction as the ledger insert, so a concurrent
+      // request with the same key cannot record a second gift.
+      const reserved = await q<{ idempotency_key: string }>(
+        `insert into checkout_idempotency (idempotency_key, response_json, created_at) values ($1, '', $2)
+         on conflict (idempotency_key) do nothing
+         returning idempotency_key`,
+        [idempotencyKey, now],
+      );
+      if (reserved.length !== 1) {
+        await q("rollback");
+        const previous = await previousCheckout(q, idempotencyKey);
+        if (previous) return previous;
+        return json({ error: "Could not save that simulated record." }, 500);
+      }
+    }
     const claimed = await q<{ id: string }>(
       `update form_tokens set used = 1, claim_id = $1
        where id = $2 and used = 0 and ip_hash = $3
@@ -391,7 +413,7 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
         )
       : [];
   const fundedAfter = fundedRowsAfter.length ? num(fundedRowsAfter[0]?.funded_cents) : fundedBefore;
-  return json({
+  const result = {
     ok: true,
     id,
     simulated: true,
@@ -404,7 +426,33 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
     goalCents,
     fundedCents: goalCents !== null ? fundedAfter : null,
     remainingCents: goalCents !== null ? Math.max(0, goalCents - fundedAfter) : null,
-  });
+  };
+  if (idempotencyKey) {
+    // Two requests with the same key can race past the lookup above. The primary key lets only one
+    // store its result; the other returns that stored result instead of its own (unrecorded) attempt.
+    await q(`update checkout_idempotency set response_json = $2 where idempotency_key = $1`, [idempotencyKey, JSON.stringify(result)]);
+  }
+  return json(result);
+}
+
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{8,80}$/;
+
+/** Returns the key, null when absent, or false when present but malformed. */
+function readIdempotencyKey(body: WriteBody): string | null | false {
+  const raw = (body as { idempotencyKey?: unknown }).idempotencyKey;
+  if (raw === undefined || raw === null || raw === "") return null;
+  return typeof raw === "string" && IDEMPOTENCY_KEY.test(raw) ? raw : false;
+}
+
+async function previousCheckout(q: Query, key: string): Promise<Response | null> {
+  let rows = await q<{ response_json: string }>(`select response_json from checkout_idempotency where idempotency_key = $1`, [key]);
+  for (let attempt = 0; rows[0] && rows[0].response_json === "" && attempt < 50; attempt++) {
+    // The winning request reserved the key and is still finishing its write.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    rows = await q<{ response_json: string }>(`select response_json from checkout_idempotency where idempotency_key = $1`, [key]);
+  }
+  if (!rows[0] || rows[0].response_json === "") return null;
+  return json({ ...(JSON.parse(rows[0].response_json) as Record<string, unknown>), replayed: true });
 }
 
 async function impact(q: Query): Promise<Response> {

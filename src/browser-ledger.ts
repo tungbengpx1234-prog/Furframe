@@ -84,6 +84,17 @@ export function localFundedByPet(): Map<string, number> {
   return map;
 }
 
+const IDEMPOTENCY_STORE = "furframe-browser-checkout-keys";
+
+function loadIdempotentResults(): Record<string, { ok: true; id: string; held: boolean; reasons: string[]; rescueName: string; path: string | null; waitingPetId: string | null; amountCents: number | null; goalCents: number | null; fundedCents: number | null; remainingCents: number | null }> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(IDEMPOTENCY_STORE) || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function saveBrowserWrite(
   body: WriteBody,
   issuedAt: number,
@@ -104,6 +115,12 @@ export function saveBrowserWrite(
   | { ok: false; error: string } {
   const parsed = parseWrite(body);
   if (!parsed.ok) return parsed;
+  const rawKey = (body as { idempotencyKey?: unknown }).idempotencyKey;
+  const idempotencyKey = parsed.value.kind === "donation" && typeof rawKey === "string" ? rawKey : "";
+  if (idempotencyKey) {
+    const previous = loadIdempotentResults()[idempotencyKey];
+    if (previous) return previous;
+  }
   const rows = loadRows();
   const now = Date.now();
   const since = now - WRITE_WINDOW_MS;
@@ -174,8 +191,8 @@ export function saveBrowserWrite(
     goalCents !== null && parsed.value.kind === "donation" && !flags.flagged
       ? fundedBefore + (effectiveAmount ?? 0)
       : fundedBefore;
-  return {
-    ok: true,
+  const result = {
+    ok: true as const,
     id,
     held: flags.flagged,
     reasons: flags.reasons,
@@ -187,6 +204,16 @@ export function saveBrowserWrite(
     fundedCents: goalCents !== null ? fundedAfter : null,
     remainingCents: goalCents !== null ? Math.max(0, goalCents - fundedAfter) : null,
   };
+  if (idempotencyKey) {
+    const saved = loadIdempotentResults();
+    saved[idempotencyKey] = result;
+    try {
+      localStorage.setItem(IDEMPOTENCY_STORE, JSON.stringify(saved));
+    } catch {
+      /* the ledger row is already stored */
+    }
+  }
+  return result;
 }
 
 export function localCard(id: string): BrowserRow | null {

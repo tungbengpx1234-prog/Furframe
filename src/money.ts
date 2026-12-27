@@ -319,6 +319,8 @@ function labelFor(kind: "pledge" | "donation" | "card"): string {
 import { donationPresetLabel, formatDaysForAmount, formatMoney, type WaitingPet } from "../shared/fundraising";
 
 export const GIFT_ERROR = "We could not record your demo gift. Nothing was charged. Try again.";
+export const CARD_PUBLISH_ERROR = "Your demo gift was recorded. We could not publish the share card.";
+export const GIFT_UNKNOWN = "We are not sure your demo gift was recorded.";
 
 export type FrozenCardRecord = {
   action: "gift" | "skip"; waitingPet: WaitingPet; ownerPetName: string; bitmap: ImageBitmap;
@@ -338,7 +340,8 @@ type SendOk = {
   ok: true; held: boolean; reasons: string[]; cardPath: string | null;
   amountCents: number; goalCents: number; fundedCents: number; remainingCents: number; receiptText: string;
 };
-type SendFail = { ok: false };
+type SendFail = { ok: false; reason: "not-recorded" | "unknown" };
+type CheckoutBody = SubmitResult & { amountCents?: number | null; goalCents?: number | null; fundedCents?: number | null; remainingCents?: number | null };
 
 async function fetchFormToken(): Promise<string> {
   if (browserLedger) return "browser-local";
@@ -364,11 +367,45 @@ async function postWrite(path: string, payload: Record<string, unknown>, openedA
   return body;
 }
 
+/**
+ * Posts the checkout. A definite rejection (the server answered with an error) is "not-recorded".
+ * A network failure, an unreadable answer, or a 5xx leaves it unknown whether the gift was recorded.
+ */
+async function postCheckout(
+  payload: Record<string, unknown>,
+  openedAt: number,
+  local: boolean,
+): Promise<{ state: "recorded"; body: CheckoutBody } | { state: "not-recorded" } | { state: "unknown" }> {
+  if (local) {
+    try {
+      const saved = saveBrowserWrite(payload as WriteBody, openedAt);
+      return saved.ok ? { state: "recorded", body: saved } : { state: "not-recorded" };
+    } catch {
+      return { state: "unknown" };
+    }
+  }
+  let response: Response;
+  try {
+    response = await fetch("/api/checkout", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+  } catch {
+    return { state: "unknown" };
+  }
+  let body: CheckoutBody;
+  try {
+    body = (await response.json()) as CheckoutBody;
+  } catch {
+    return { state: response.status >= 400 && response.status < 500 ? "not-recorded" : "unknown" };
+  }
+  if (response.status >= 500) return { state: "unknown" };
+  if (!response.ok || !body || !body.ok) return { state: "not-recorded" };
+  return { state: "recorded", body };
+}
+
 /** Sends one frozen card action. Reads only `record`; never touches the DOM or page state. */
 export async function sendFrozenCardRecord(record: FrozenCardRecord): Promise<SendOk | SendFail> {
   const pet = record.waitingPet;
   const photoJpeg = await jpegDataUrl(record.bitmap);
-  if (!photoJpeg) return { ok: false };
+  if (!photoJpeg) return { ok: false, reason: "not-recorded" };
   const local = browserLedger || Boolean(pet.isLocal);
   const botToken = record.botToken || LOCAL_BOT_TOKEN;
   const cardBase = {
@@ -386,42 +423,86 @@ export async function sendFrozenCardRecord(record: FrozenCardRecord): Promise<Se
 
   if (record.action === "skip") {
     const saved = await postWrite("/api/cards", { ...cardBase, story: record.storyWithoutGift, waitingPetId: null, formToken: local ? "browser-local" : await fetchFormToken() }, record.openedAt, local);
-    if (!saved.ok || !saved.path) return { ok: false };
+    if (!saved.ok || !saved.path) return { ok: false, reason: "not-recorded" };
     return { ok: true, held: Boolean(saved.held), reasons: saved.reasons ?? [], cardPath: saved.path, amountCents: 0, goalCents: pet.goalCents, fundedCents: pet.fundedCents, remainingCents: Math.max(0, pet.goalCents - pet.fundedCents), receiptText: "Free share card saved (no donation recorded)." };
   }
 
-  const body = await postWrite("/api/checkout", {
-    kind: "donation",
-    amountCents: record.amountCents,
-    rescueId: pet.rescueId,
-    petName: record.ownerPetName,
-    displayName: record.contributorName,
-    waitingPetId: pet.id,
-    turnstileToken: botToken,
-    formToken: local ? "browser-local" : await fetchFormToken(),
-    honeypot: record.honeypot,
-  }, record.openedAt, local);
-  if (!body.ok) return { ok: false };
+  let checkoutToken: string;
+  try {
+    // Nothing has been sent to checkout yet, so a failure here means nothing was recorded.
+    checkoutToken = local ? "browser-local" : await fetchFormToken();
+  } catch {
+    return { ok: false, reason: "not-recorded" };
+  }
+  const checkout = await postCheckout(
+    {
+      kind: "donation",
+      amountCents: record.amountCents,
+      rescueId: pet.rescueId,
+      petName: record.ownerPetName,
+      displayName: record.contributorName,
+      waitingPetId: pet.id,
+      turnstileToken: botToken,
+      formToken: checkoutToken,
+      honeypot: record.honeypot,
+      idempotencyKey: record.idempotencyKey,
+    },
+    record.openedAt,
+    local,
+  );
+  if (checkout.state !== "recorded") return { ok: false, reason: checkout.state };
+  const body = checkout.body;
 
   const held = Boolean(body.held);
-  const published = await postWrite("/api/cards", {
-    ...cardBase,
-    story: held ? record.storyWithoutGift : record.storyWithGift,
-    waitingPetId: held ? null : pet.id,
-    formToken: local ? "browser-local" : await fetchFormToken(),
-  }, record.openedAt, local);
+  const cardPath = await publishFrozenCard(record, held);
   const heldNote = held ? " It was held out of the totals (duplicate or too fast)." : ` ${record.ownerPetName} is helping feed ${pet.name}.`;
   return {
     ok: true,
     held,
     reasons: body.reasons ?? [],
-    cardPath: published.ok ? published.path ?? null : null,
+    cardPath,
     amountCents: body.amountCents ?? record.amountCents,
     goalCents: body.goalCents ?? pet.goalCents,
     fundedCents: body.fundedCents ?? (held ? pet.fundedCents : pet.fundedCents + record.amountCents),
     remainingCents: body.remainingCents ?? Math.max(0, pet.goalCents - pet.fundedCents - (held ? 0 : record.amountCents)),
     receiptText: `Simulated receipt recorded. No money moved.${heldNote}`,
   };
+}
+
+/**
+ * Publishes the share card for a gift. Never throws: any failure returns null so the caller
+ * can still show the receipt for the gift that was already recorded.
+ */
+export async function publishFrozenCard(record: FrozenCardRecord, held: boolean): Promise<string | null> {
+  try {
+    const pet = record.waitingPet;
+    const photoJpeg = await jpegDataUrl(record.bitmap);
+    if (!photoJpeg) return null;
+    const local = browserLedger || Boolean(pet.isLocal);
+    const published = await postWrite(
+      "/api/cards",
+      {
+        kind: "card",
+        rescueId: pet.rescueId,
+        petName: record.ownerPetName,
+        displayName: record.contributorName,
+        appeal: record.appeal,
+        p30: record.p30,
+        waitBand: record.waitBand,
+        photoJpeg,
+        turnstileToken: record.botToken || LOCAL_BOT_TOKEN,
+        honeypot: record.honeypot,
+        story: held ? record.storyWithoutGift : record.storyWithGift,
+        waitingPetId: held ? null : pet.id,
+        formToken: local ? "browser-local" : await fetchFormToken(),
+      },
+      record.openedAt,
+      local,
+    );
+    return published.ok && published.path ? published.path : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function mountFundraisingForm(
@@ -504,7 +585,6 @@ export async function mountFundraisingForm(
   customInput.addEventListener("input", updateDaysNote);
 
   const nameInput = h("input", { id: "fund-who", type: "text", maxlength: "40", autocomplete: "name", placeholder: "Optional" }) as HTMLInputElement;
-  const cardNumberInput = h("input", { id: "fund-card-number", class: "card-number", inputmode: "numeric", autocomplete: "off", placeholder: "4242 4242 4242 4242", value: "4242 4242 4242 4242" }) as HTMLInputElement;
   const honeypot = h("input", { type: "text", tabindex: "-1", autocomplete: "off" }) as HTMLInputElement;
   const honeypotWrap = h("label", { class: "hp" }, "Website", honeypot);
   const widget = h("div", { class: "turnstile" });
@@ -527,22 +607,9 @@ export async function mountFundraisingForm(
       daysNote,
     ),
     h("label", { class: "field" }, "Your name on the receipt (optional)", nameInput),
-    h(
-      "fieldset",
-      { class: "fake-card" },
-      h("legend", {}, "Test card, simulated"),
-      h("p", { class: "hint" }, "Use 4242 4242 4242 4242, any future date, any CVC. The number stays in this browser. Do not type a real card."),
-      h("label", { class: "field" }, "Card number", cardNumberInput),
-      h(
-        "div",
-        { class: "split" },
-        h("label", { class: "field" }, "Expiry", h("input", { autocomplete: "off", placeholder: "12 / 30", value: "12 / 30" })),
-        h("label", { class: "field" }, "CVC", h("input", { autocomplete: "off", placeholder: "123", value: "123" })),
-      ),
-    ),
     honeypotWrap,
     localCheck() ? humanRow : widget,
-    h("p", { class: "demo-payment-note", id: "demo-payment-note" }, h("strong", {}, "Demo payment. No money moves.")),
+    h("p", { class: "demo-payment-note", id: "demo-payment-note" }, h("strong", {}, "Demo payment. No card needed. No money moves.")),
     h("div", { class: "actions" }, submitBtn, skipBtn),
     status,
   );
@@ -589,20 +656,62 @@ export async function mountFundraisingForm(
     host.replaceChildren(h("p", { id: "fund-sending", class: "form-status", role: "status", "aria-live": "polite" }, line));
   };
 
-  const finishGift = async (record: FrozenCardRecord) => {
-    try {
-      const result = await sendFrozenCardRecord(record);
-      if (!result.ok) {
-        restoreForm(record.amountCents, record.contributorName);
+  const fundedUpdate = (record: FrozenCardRecord, result: SendOk): FundraisingSubmitUpdate => ({
+    waitingPetId: record.waitingPet.id,
+    amountCents: result.amountCents,
+    goalCents: result.goalCents,
+    fundedCents: result.fundedCents,
+    remainingCents: result.remainingCents,
+    held: result.held,
+    reasons: result.reasons,
+    cardPath: result.cardPath,
+    receiptText: result.receiptText,
+    record,
+  });
+
+  const showReceipt = (record: FrozenCardRecord, result: SendOk) => {
+    if (result.cardPath) {
+      const receipt = h("p", { id: "fund-status", class: "form-status", role: "status", "aria-live": "polite" }, result.receiptText);
+      receipt.append(" ", h("a", { href: result.cardPath, id: "fund-share-link" }, "Open shared card"));
+      host.replaceChildren(receipt);
+      return;
+    }
+    // The gift is recorded; only the share card is missing. The retry publishes the card and nothing else.
+    const receipt = h("p", { id: "fund-status", class: "form-status", role: "status", "aria-live": "polite" }, CARD_PUBLISH_ERROR);
+    const retry = h("button", { type: "button", class: "button button-quiet", id: "fund-retry-card" }, "Try publishing again") as HTMLButtonElement;
+    retry.addEventListener("click", async () => {
+      retry.disabled = true;
+      receipt.textContent = "Publishing your share card… (demo)";
+      const cardPath = await publishFrozenCard(record, result.held);
+      if (cardPath) {
+        showReceipt(record, { ...result, cardPath });
         return;
       }
-      const receipt = h("p", { id: "fund-status", class: "form-status", role: "status", "aria-live": "polite" }, result.receiptText);
-      if (result.cardPath) receipt.append(" ", h("a", { href: result.cardPath, id: "fund-share-link" }, "Open shared card"));
-      host.replaceChildren(receipt);
-      options.onFunded({ waitingPetId: record.waitingPet.id, amountCents: result.amountCents, goalCents: result.goalCents, fundedCents: result.fundedCents, remainingCents: result.remainingCents, held: result.held, reasons: result.reasons, cardPath: result.cardPath, receiptText: result.receiptText, record });
+      receipt.textContent = CARD_PUBLISH_ERROR;
+      retry.disabled = false;
+    });
+    host.replaceChildren(receipt, h("div", { class: "actions" }, retry));
+  };
+
+  const finishGift = async (record: FrozenCardRecord) => {
+    let result: SendOk | SendFail;
+    try {
+      result = await sendFrozenCardRecord(record);
     } catch {
+      // sendFrozenCardRecord only throws before checkout is answered, for example when the photo cannot be read.
       restoreForm(record.amountCents, record.contributorName);
+      return;
     }
+    if (!result.ok) {
+      if (result.reason === "unknown") {
+        host.replaceChildren(h("p", { id: "fund-status", class: "form-status", role: "status", "aria-live": "polite" }, GIFT_UNKNOWN));
+        return;
+      }
+      restoreForm(record.amountCents, record.contributorName);
+      return;
+    }
+    showReceipt(record, result);
+    options.onFunded(fundedUpdate(record, result));
   };
 
   const finishSkip = async (record: FrozenCardRecord, restoreAmountCents: number) => {
@@ -640,11 +749,6 @@ export async function mountFundraisingForm(
     const botToken = localCheck() ? (human.checked ? LOCAL_BOT_TOKEN : "") : tokenBox.turnstile;
     if (!botToken) {
       status.textContent = localCheck() ? "Tick the box that says you are a person." : "Wait for the bot check to finish.";
-      return;
-    }
-    const cardNumber = cardNumberInput.value.replace(/\s+/g, "");
-    if (cardNumber !== "4242424242424242") {
-      status.textContent = "This demo only accepts the test number 4242 4242 4242 4242. Do not enter a real card.";
       return;
     }
     const amountCents = selectedAmountCents();

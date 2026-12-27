@@ -305,7 +305,7 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       assert.match(presetText, /\$3 · 6 days/);
       assert.match(presetText, /\$5 · 10 days/);
       assert.match(presetText, /\$15 · a full month/);
-      assert.equal(await page.text("#demo-payment-note"), "Demo payment. No money moves.");
+      assert.equal(await page.text("#demo-payment-note"), "Demo payment. No card needed. No money moves.");
       assert.equal(await page.text("#card-download"), "Download card (free)");
 
       // Check 390px overflow on /card
@@ -406,7 +406,7 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       assert.match(portraitText, /simulated/i, "/portrait must state simulated");
     });
 
-    await t.test("(5) Mid-flow network failure shows Try again button and recovers", async () => {
+    await t.test("(5) Mid-flow network failure on checkout says the result is not sure and does not invite a re-gift", async () => {
       // Fresh page load so waitingPetsLoaded is false and /api/waiting-pets is fetched when entering /card
       const seenWait = await page.failRequests("/api/waiting-pets", 1);
       await page.goto("/start");
@@ -423,11 +423,11 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       await sleep(2100);
       await page.click("#fund-human");
       await page.click("#fund-submit");
-      await page.waitFor("/We could not record your demo gift/.test(document.getElementById('fund-status')?.textContent || '') && document.getElementById('fundraising-form') !== null", 15000);
+      // Claude final review 8106591613: a lost checkout answer is "not sure", with no immediate re-gift.
+      await page.waitFor("/We are not sure your demo gift was recorded/.test(document.getElementById('fund-status')?.textContent || '')", 15000);
       assert.ok(seenCheckout() >= 1);
-      await page.click("#fund-human");
-      await page.click("#fund-submit");
-      await page.waitFor("document.getElementById('fund-share-link') !== null || /Simulated receipt recorded/.test(document.getElementById('fund-status')?.textContent || '')", 15000);
+      assert.equal(await page.eval<boolean>("document.getElementById('fundraising-form') !== null || document.getElementById('fund-submit') !== null"), false);
+      assert.doesNotMatch((await page.eval<string>("document.getElementById('card-form')?.innerText || ''")), /Try again/);
     });
 
     await t.test("(6) /rescue scores a browser-local listing on-device and keeps it local (not in /api/waiting-pets)", async () => {

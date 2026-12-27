@@ -34,7 +34,8 @@ async function migrate(env: Env): Promise<void> {
           p30 REAL,
           wait_band TEXT,
           photo_jpeg TEXT,
-          waiting_pet_id TEXT
+          waiting_pet_id TEXT,
+          idempotency_key TEXT
         )`),
         env.DB.prepare(`CREATE INDEX IF NOT EXISTS ledger_flagged ON ledger (flagged, kind)`),
         env.DB.prepare(`CREATE TABLE IF NOT EXISTS rate_hits (
@@ -75,6 +76,16 @@ async function migrate(env: Env): Promise<void> {
       } catch {
         // Column already exists
       }
+      try {
+        await env.DB.prepare(`ALTER TABLE ledger ADD COLUMN idempotency_key TEXT`).run();
+      } catch {
+        // Column already exists
+      }
+      await env.DB.prepare(
+        `CREATE UNIQUE INDEX IF NOT EXISTS ledger_idempotency_key
+         ON ledger (idempotency_key)
+         WHERE idempotency_key IS NOT NULL AND idempotency_key != ''`,
+      ).run();
       try {
         await env.DB.prepare(`ALTER TABLE form_tokens ADD COLUMN claim_id TEXT`).run();
       } catch {
@@ -354,6 +365,8 @@ export default {
     if (url.pathname === "/api/pledge") body.kind = "pledge";
     if (url.pathname === "/api/checkout") body.kind = "donation";
     if (url.pathname === "/api/cards") body.kind = "card";
+    const idempotencyKey = url.pathname === "/api/checkout" ? readIdempotencyKey(body) : null;
+    if (idempotencyKey === false) return json({ error: "The idempotency key is not valid." }, 400);
     const parsed = parseWrite(body);
     if (!parsed.ok) return json({ error: parsed.error }, 400);
 
@@ -365,6 +378,10 @@ export default {
     if (!human) return json({ error: "The bot check failed. Refresh the form and try again." }, 400);
 
     const ipHash = await hashIp(ip);
+    if (idempotencyKey) {
+      const previous = await previousWorkerCheckout(env, idempotencyKey);
+      if (previous) return previous;
+    }
     const now = Date.now();
     const since = now - WRITE_WINDOW_MS;
     const hits = await env.DB.prepare(`SELECT COUNT(*) AS n FROM rate_hits WHERE ip_hash = ?1 AND created_at > ?2`)
@@ -470,7 +487,8 @@ export default {
         env.DB.prepare(
           `INSERT INTO ledger (
             id, kind, created_at, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
-            pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg, waiting_pet_id
+            pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg, waiting_pet_id,
+            idempotency_key
           )
           SELECT
             ?1, ?2, ?3, ?4,
@@ -496,7 +514,7 @@ export default {
               ) THEN CASE WHEN IFNULL(?13, '') = '' THEN 'duplicate' ELSE ?13 || ',duplicate' END
               ELSE ?13
             END,
-            ?14, ?15, ?16, ?17, ?18
+            ?14, ?15, ?16, ?17, ?18, ?22
           FROM (
             SELECT CASE
               WHEN ?2 = 'donation' AND ?18 IS NOT NULL THEN
@@ -543,6 +561,7 @@ export default {
           parsed.value.formToken,
           writeId,
           new Date(since).toISOString(),
+          idempotencyKey,
         ),
         env.DB.prepare(
           `INSERT INTO write_guard (k, v)
@@ -552,6 +571,10 @@ export default {
         env.DB.prepare(`DELETE FROM rate_hits WHERE created_at < ?1`).bind(now - 60 * 60 * 1000),
       ]);
     } catch {
+      if (idempotencyKey) {
+        const previous = await previousWorkerCheckout(env, idempotencyKey);
+        if (previous) return previous;
+      }
       const tokenAfter = await env.DB.prepare(`SELECT used, ip_hash FROM form_tokens WHERE id = ?1`)
         .bind(parsed.value.formToken)
         .first<{ used: number; ip_hash: string }>();
@@ -624,3 +647,71 @@ export default {
     });
   },
 };
+
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{8,80}$/;
+
+function readIdempotencyKey(body: WriteBody): string | null | false {
+  const raw = (body as { idempotencyKey?: unknown }).idempotencyKey;
+  if (raw === undefined || raw === null || raw === "") return null;
+  return typeof raw === "string" && IDEMPOTENCY_KEY.test(raw) ? raw : false;
+}
+
+async function previousWorkerCheckout(env: Env, key: string): Promise<Response | null> {
+  const rebuilt = await workerReceiptFromKey(env, key);
+  return rebuilt ? json({ ...rebuilt, replayed: true }) : null;
+}
+
+async function workerReceiptFromKey(env: Env, key: string): Promise<Record<string, unknown> | null> {
+  const row = await env.DB.prepare(
+    `SELECT id, kind, amount_cents, rescue_name, flagged, flag_reasons, waiting_pet_id
+     FROM ledger WHERE idempotency_key = ?1`,
+  )
+    .bind(key)
+    .first<{
+      id: string;
+      kind: string;
+      amount_cents: number | null;
+      rescue_name: string;
+      flagged: number;
+      flag_reasons: string | null;
+      waiting_pet_id: string | null;
+    }>();
+  if (!row) return null;
+  let goalCents: number | null = null;
+  let fundedCents: number | null = null;
+  let remainingCents: number | null = null;
+  if (row.waiting_pet_id) {
+    const pet = await env.DB.prepare(`SELECT daily_cost_cents, goal_cents FROM waiting_pets WHERE id = ?1`)
+      .bind(row.waiting_pet_id)
+      .first<{ daily_cost_cents: number; goal_cents: number }>();
+    if (pet) {
+      goalCents = pet.goal_cents || pet.daily_cost_cents * 30;
+      const funded = await env.DB.prepare(
+        `SELECT COALESCE(SUM(amount_cents), 0) AS funded_cents
+         FROM ledger WHERE flagged = 0 AND kind = 'donation' AND waiting_pet_id = ?1`,
+      )
+        .bind(row.waiting_pet_id)
+        .first<{ funded_cents: number }>();
+      fundedCents = funded?.funded_cents ?? 0;
+      remainingCents = Math.max(0, goalCents - fundedCents);
+    }
+  }
+  const reasons = (row.flag_reasons ?? "")
+    .split(",")
+    .map((reason) => reason.trim())
+    .filter(Boolean);
+  return {
+    ok: true,
+    id: row.id,
+    simulated: true,
+    held: row.flagged === 1,
+    reasons,
+    rescueName: row.rescue_name,
+    path: row.kind === "card" ? `/c/${row.id}` : null,
+    waitingPetId: row.waiting_pet_id,
+    amountCents: row.amount_cents,
+    goalCents,
+    fundedCents,
+    remainingCents,
+  };
+}

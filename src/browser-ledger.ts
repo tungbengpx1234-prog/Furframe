@@ -26,6 +26,7 @@ export type BrowserRow = {
   waitBand: string;
   photoJpeg: string | null;
   waitingPetId?: string | null;
+  idempotencyKey?: string | null;
 };
 
 export type ImpactBody = {
@@ -84,41 +85,64 @@ export function localFundedByPet(): Map<string, number> {
   return map;
 }
 
-const IDEMPOTENCY_STORE = "furframe-browser-checkout-keys";
+type BrowserWriteOk = {
+  ok: true;
+  id: string;
+  held: boolean;
+  reasons: string[];
+  rescueName: string;
+  path: string | null;
+  waitingPetId: string | null;
+  amountCents: number | null;
+  goalCents: number | null;
+  fundedCents: number | null;
+  remainingCents: number | null;
+};
 
-function loadIdempotentResults(): Record<string, { ok: true; id: string; held: boolean; reasons: string[]; rescueName: string; path: string | null; waitingPetId: string | null; amountCents: number | null; goalCents: number | null; fundedCents: number | null; remainingCents: number | null }> {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(IDEMPOTENCY_STORE) || "{}");
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
+function resultFromRow(row: BrowserRow): BrowserWriteOk {
+  let goalCents: number | null = null;
+  let fundedCents: number | null = null;
+  let remainingCents: number | null = null;
+  if (row.waitingPetId) {
+    const pet = [...demoWaitingPets(), ...loadLocalRescuePets()].find((item) => item.id === row.waitingPetId);
+    if (pet) {
+      goalCents = pet.goalCents || goalCentsForDaily(pet.dailyCostCents);
+      fundedCents = localFundedByPet().get(pet.id) ?? 0;
+      remainingCents = Math.max(0, goalCents - fundedCents);
+    }
   }
+  return {
+    ok: true,
+    id: row.id,
+    held: row.flagged,
+    reasons: row.reasons,
+    rescueName: row.rescueName,
+    path: row.kind === "card" ? `/c/${row.id}` : null,
+    waitingPetId: row.waitingPetId ?? null,
+    amountCents: row.amountCents,
+    goalCents,
+    fundedCents,
+    remainingCents,
+  };
+}
+
+function previousBrowserCheckout(key: string): BrowserWriteOk | null {
+  const row = loadRows().find((item) => item.idempotencyKey === key);
+  return row ? resultFromRow(row) : null;
 }
 
 export function saveBrowserWrite(
   body: WriteBody,
   issuedAt: number,
 ):
-  | {
-      ok: true;
-      id: string;
-      held: boolean;
-      reasons: string[];
-      rescueName: string;
-      path: string | null;
-      waitingPetId: string | null;
-      amountCents: number | null;
-      goalCents: number | null;
-      fundedCents: number | null;
-      remainingCents: number | null;
-    }
+  | BrowserWriteOk
   | { ok: false; error: string } {
   const parsed = parseWrite(body);
   if (!parsed.ok) return parsed;
   const rawKey = (body as { idempotencyKey?: unknown }).idempotencyKey;
   const idempotencyKey = parsed.value.kind === "donation" && typeof rawKey === "string" ? rawKey : "";
   if (idempotencyKey) {
-    const previous = loadIdempotentResults()[idempotencyKey];
+    const previous = previousBrowserCheckout(idempotencyKey);
     if (previous) return previous;
   }
   const rows = loadRows();
@@ -181,6 +205,7 @@ export function saveBrowserWrite(
     waitBand: parsed.value.waitBand,
     photoJpeg: parsed.value.photoJpeg,
     waitingPetId: parsed.value.waitingPetId,
+    idempotencyKey: idempotencyKey || null,
   });
   try {
     storeRows(rows);
@@ -204,15 +229,6 @@ export function saveBrowserWrite(
     fundedCents: goalCents !== null ? fundedAfter : null,
     remainingCents: goalCents !== null ? Math.max(0, goalCents - fundedAfter) : null,
   };
-  if (idempotencyKey) {
-    const saved = loadIdempotentResults();
-    saved[idempotencyKey] = result;
-    try {
-      localStorage.setItem(IDEMPOTENCY_STORE, JSON.stringify(saved));
-    } catch {
-      /* the ledger row is already stored */
-    }
-  }
   return result;
 }
 

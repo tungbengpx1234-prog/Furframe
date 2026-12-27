@@ -35,7 +35,8 @@ async function migrate(env: Env): Promise<void> {
           wait_band TEXT,
           photo_jpeg TEXT,
           waiting_pet_id TEXT,
-          idempotency_key TEXT
+          idempotency_key TEXT,
+          requested_amount_cents INTEGER
         )`),
         env.DB.prepare(`CREATE INDEX IF NOT EXISTS ledger_flagged ON ledger (flagged, kind)`),
         env.DB.prepare(`CREATE TABLE IF NOT EXISTS rate_hits (
@@ -78,6 +79,13 @@ async function migrate(env: Env): Promise<void> {
       }
       try {
         await env.DB.prepare(`ALTER TABLE ledger ADD COLUMN idempotency_key TEXT`).run();
+      } catch {
+        // Column already exists
+      }
+      // Original normalized requested amount, kept apart from the recorded (possibly goal-capped) amount.
+      // Rows written before this column stay NULL and fall back to the recorded amount when matching.
+      try {
+        await env.DB.prepare(`ALTER TABLE ledger ADD COLUMN requested_amount_cents INTEGER`).run();
       } catch {
         // Column already exists
       }
@@ -435,6 +443,8 @@ export default {
         if (parsed.value.kind === "donation") {
           const remaining = Math.max(0, goalCents - fundedBefore);
           if (remaining <= 0) {
+            const replay = await replayCommittedCheckout(env, idempotencyKey, parsed.value, ipHash);
+            if (replay) return replay;
             return json(
               {
                 ok: false,
@@ -492,7 +502,7 @@ export default {
           `INSERT INTO ledger (
             id, kind, created_at, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
             pet_name, display_name, story, flagged, flag_reasons, appeal, p30, wait_band, photo_jpeg, waiting_pet_id,
-            idempotency_key
+            idempotency_key, requested_amount_cents
           )
           SELECT
             ?1, ?2, ?3, ?4,
@@ -518,7 +528,7 @@ export default {
               ) THEN CASE WHEN IFNULL(?13, '') = '' THEN 'duplicate' ELSE ?13 || ',duplicate' END
               ELSE ?13
             END,
-            ?14, ?15, ?16, ?17, ?18, ?22
+            ?14, ?15, ?16, ?17, ?18, ?22, ?23
           FROM (
             SELECT CASE
               WHEN ?2 = 'donation' AND ?18 IS NOT NULL THEN
@@ -566,6 +576,7 @@ export default {
           writeId,
           new Date(since).toISOString(),
           idempotencyKey,
+          parsed.value.amountCents,
         ),
         env.DB.prepare(
           `INSERT INTO write_guard (k, v)
@@ -605,6 +616,8 @@ export default {
           .first<{ funded_cents: number }>();
         const fundedCents = fundedNow?.funded_cents ?? 0;
         if (goalCents - fundedCents <= 0) {
+          const replay = await replayCommittedCheckout(env, idempotencyKey, parsed.value, ipHash);
+          if (replay) return replay;
           return json(
             {
               ok: false,
@@ -678,12 +691,13 @@ type WorkerCheckoutRow = {
   flagged: number;
   flag_reasons: string | null;
   waiting_pet_id: string | null;
+  requested_amount_cents: number | null;
 };
 
 async function findWorkerCheckoutByKey(env: Env, key: string): Promise<WorkerCheckoutRow | null> {
   return env.DB.prepare(
     `SELECT id, kind, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
-            pet_name, display_name, flagged, flag_reasons, waiting_pet_id
+            pet_name, display_name, flagged, flag_reasons, waiting_pet_id, requested_amount_cents
      FROM ledger WHERE idempotency_key = ?1`,
   )
     .bind(key)
@@ -699,7 +713,10 @@ async function workerCheckoutMatches(
   if (
     row.kind !== incoming.kind ||
     row.ip_hash !== ipHash ||
-    row.amount_cents !== incoming.amountCents ||
+    // Compare against the original requested amount when it was stored; the recorded
+    // amount_cents may be lower because the server capped the gift to the remaining goal.
+    // Legacy rows (NULL) keep the previous comparison against the recorded amount.
+    (row.requested_amount_cents ?? row.amount_cents) !== incoming.amountCents ||
     (row.cadence ?? null) !== (incoming.cadence ?? null) ||
     (row.pet_name ?? "") !== incoming.petName ||
     (row.display_name ?? "") !== incoming.displayName ||
@@ -715,6 +732,23 @@ async function workerCheckoutMatches(
     if (pet) expectedRescueId = pet.rescue_id;
   }
   return (row.rescue_id ?? null) === expectedRescueId;
+}
+
+// The bot check has already passed on these paths, so a committed row with the same key
+// answers like the post-insert duplicate path: replay when the original request matches, 409 otherwise.
+async function replayCommittedCheckout(
+  env: Env,
+  idempotencyKey: string | null,
+  incoming: CleanWrite,
+  ipHash: string,
+): Promise<Response | null> {
+  if (!idempotencyKey) return null;
+  const previous = await findWorkerCheckoutByKey(env, idempotencyKey);
+  if (!previous) return null;
+  if (await workerCheckoutMatches(env, previous, incoming, ipHash)) {
+    return workerReplayResponse(env, previous);
+  }
+  return json({ error: "That idempotency key was already used for a different gift." }, 409);
 }
 
 async function workerReplayResponse(env: Env, row: WorkerCheckoutRow): Promise<Response> {

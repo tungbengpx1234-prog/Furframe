@@ -1,4 +1,4 @@
-import { heuristicFlags, parseWrite, WRITE_LIMIT, WRITE_WINDOW_MS, type WriteBody } from "../shared/ledger";
+import { heuristicFlags, parseWrite, WRITE_LIMIT, WRITE_WINDOW_MS, type CleanWrite, type WriteBody } from "../shared/ledger";
 import { allowsWrite } from "../shared/origin";
 import { verifyTurnstile } from "../shared/turnstile";
 import { demoWaitingPets } from "../shared/fundraising";
@@ -374,13 +374,17 @@ export default {
       return json({ error: "Simulated writes are paused until Turnstile is configured." }, 503);
     }
     const ip = clientIp(request);
+    const ipHash = await hashIp(ip);
+    const existing = idempotencyKey ? await findWorkerCheckoutByKey(env, idempotencyKey) : null;
+    if (existing && (await workerCheckoutMatches(env, existing, parsed.value, ipHash))) {
+      return workerReplayResponse(env, existing);
+    }
+
     const human = await verifyTurnstile(env.TURNSTILE_SECRET, parsed.value.turnstileToken, ip);
     if (!human) return json({ error: "The bot check failed. Refresh the form and try again." }, 400);
 
-    const ipHash = await hashIp(ip);
-    if (idempotencyKey) {
-      const previous = await previousWorkerCheckout(env, idempotencyKey);
-      if (previous) return previous;
+    if (existing) {
+      return json({ error: "That idempotency key was already used for a different gift." }, 409);
     }
     const now = Date.now();
     const since = now - WRITE_WINDOW_MS;
@@ -572,8 +576,13 @@ export default {
       ]);
     } catch {
       if (idempotencyKey) {
-        const previous = await previousWorkerCheckout(env, idempotencyKey);
-        if (previous) return previous;
+        const previous = await findWorkerCheckoutByKey(env, idempotencyKey);
+        if (previous) {
+          if (await workerCheckoutMatches(env, previous, parsed.value, ipHash)) {
+            return workerReplayResponse(env, previous);
+          }
+          return json({ error: "That idempotency key was already used for a different gift." }, 409);
+        }
       }
       const tokenAfter = await env.DB.prepare(`SELECT used, ip_hash FROM form_tokens WHERE id = ?1`)
         .bind(parsed.value.formToken)
@@ -656,27 +665,59 @@ function readIdempotencyKey(body: WriteBody): string | null | false {
   return typeof raw === "string" && IDEMPOTENCY_KEY.test(raw) ? raw : false;
 }
 
-async function previousWorkerCheckout(env: Env, key: string): Promise<Response | null> {
-  const rebuilt = await workerReceiptFromKey(env, key);
-  return rebuilt ? json({ ...rebuilt, replayed: true }) : null;
-}
+type WorkerCheckoutRow = {
+  id: string;
+  kind: string;
+  ip_hash: string;
+  amount_cents: number | null;
+  cadence: string | null;
+  rescue_id: string | null;
+  rescue_name: string;
+  pet_name: string | null;
+  display_name: string | null;
+  flagged: number;
+  flag_reasons: string | null;
+  waiting_pet_id: string | null;
+};
 
-async function workerReceiptFromKey(env: Env, key: string): Promise<Record<string, unknown> | null> {
-  const row = await env.DB.prepare(
-    `SELECT id, kind, amount_cents, rescue_name, flagged, flag_reasons, waiting_pet_id
+async function findWorkerCheckoutByKey(env: Env, key: string): Promise<WorkerCheckoutRow | null> {
+  return env.DB.prepare(
+    `SELECT id, kind, ip_hash, amount_cents, cadence, rescue_id, rescue_name,
+            pet_name, display_name, flagged, flag_reasons, waiting_pet_id
      FROM ledger WHERE idempotency_key = ?1`,
   )
     .bind(key)
-    .first<{
-      id: string;
-      kind: string;
-      amount_cents: number | null;
-      rescue_name: string;
-      flagged: number;
-      flag_reasons: string | null;
-      waiting_pet_id: string | null;
-    }>();
-  if (!row) return null;
+    .first<WorkerCheckoutRow>();
+}
+
+async function workerCheckoutMatches(
+  env: Env,
+  row: WorkerCheckoutRow,
+  incoming: CleanWrite,
+  ipHash: string,
+): Promise<boolean> {
+  if (
+    row.kind !== incoming.kind ||
+    row.ip_hash !== ipHash ||
+    row.amount_cents !== incoming.amountCents ||
+    (row.cadence ?? null) !== (incoming.cadence ?? null) ||
+    (row.pet_name ?? "") !== incoming.petName ||
+    (row.display_name ?? "") !== incoming.displayName ||
+    (row.waiting_pet_id ?? null) !== (incoming.waitingPetId ?? null)
+  ) {
+    return false;
+  }
+  let expectedRescueId: string = incoming.rescueId;
+  if (incoming.waitingPetId) {
+    const pet = await env.DB.prepare(`SELECT rescue_id FROM waiting_pets WHERE id = ?1`)
+      .bind(incoming.waitingPetId)
+      .first<{ rescue_id: string }>();
+    if (pet) expectedRescueId = pet.rescue_id;
+  }
+  return (row.rescue_id ?? null) === expectedRescueId;
+}
+
+async function workerReplayResponse(env: Env, row: WorkerCheckoutRow): Promise<Response> {
   let goalCents: number | null = null;
   let fundedCents: number | null = null;
   let remainingCents: number | null = null;
@@ -700,7 +741,7 @@ async function workerReceiptFromKey(env: Env, key: string): Promise<Record<strin
     .split(",")
     .map((reason) => reason.trim())
     .filter(Boolean);
-  return {
+  return json({
     ok: true,
     id: row.id,
     simulated: true,
@@ -713,5 +754,6 @@ async function workerReceiptFromKey(env: Env, key: string): Promise<Record<strin
     goalCents,
     fundedCents,
     remainingCents,
-  };
+    replayed: true,
+  });
 }

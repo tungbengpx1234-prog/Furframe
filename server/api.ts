@@ -150,12 +150,16 @@ async function route(request: Request, url: URL, q: Query): Promise<Response> {
         waitingPet = {
           id: pet.id,
           name: pet.name,
+          species: num(pet.species),
+          age_months: num(pet.age_months),
+          rescue_id: pet.rescue_id,
           rescue_name: pet.rescue_name,
           photo_url: pet.photo_url,
           daily_cost_cents: num(pet.daily_cost_cents),
           goal_cents: goalCents,
           funded_cents: fundedCents,
           remaining_cents: Math.max(0, goalCents - fundedCents),
+          p_wait_100: num(pet.p_wait_100),
         };
       }
     }

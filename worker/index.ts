@@ -122,6 +122,11 @@ async function migrate(env: Env): Promise<void> {
       );
       await env.DB.batch(seedStmts);
       await env.DB.prepare(`UPDATE waiting_pets SET daily_cost_cents = 50, goal_cents = 1500 WHERE is_demo = 1`).run();
+      await env.DB.batch(
+        demoWaitingPets().map((p) =>
+          env.DB.prepare(`UPDATE waiting_pets SET photo_url = ?1, p_wait_100 = ?2 WHERE id = ?3 AND is_demo = 1`).bind(p.photoUrl, p.pWait100, p.id),
+        ),
+      );
     })();
   }
   return migrated;
@@ -317,11 +322,22 @@ export default {
       let waitingPet: Record<string, unknown> | null = null;
       if (row.waiting_pet_id) {
         const pet = await env.DB.prepare(
-          `SELECT id, name, rescue_name, photo_url, daily_cost_cents, goal_cents
+          `SELECT id, name, species, age_months, rescue_id, rescue_name, photo_url, daily_cost_cents, goal_cents, p_wait_100
            FROM waiting_pets WHERE id = ?1`,
         )
           .bind(row.waiting_pet_id)
-          .first<{ id: string; name: string; rescue_name: string; photo_url: string; daily_cost_cents: number; goal_cents: number }>();
+          .first<{
+            id: string;
+            name: string;
+            species: number;
+            age_months: number;
+            rescue_id: string;
+            rescue_name: string;
+            photo_url: string;
+            daily_cost_cents: number;
+            goal_cents: number;
+            p_wait_100: number;
+          }>();
         if (pet) {
           const funded = await env.DB.prepare(
             `SELECT COALESCE(SUM(amount_cents), 0) AS funded_cents
@@ -334,12 +350,16 @@ export default {
           waitingPet = {
             id: pet.id,
             name: pet.name,
+            species: pet.species,
+            age_months: pet.age_months,
+            rescue_id: pet.rescue_id,
             rescue_name: pet.rescue_name,
             photo_url: pet.photo_url,
             daily_cost_cents: pet.daily_cost_cents,
             goal_cents: goalCents,
             funded_cents: fundedCents,
             remaining_cents: Math.max(0, goalCents - fundedCents),
+            p_wait_100: pet.p_wait_100,
           };
         }
       }

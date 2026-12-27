@@ -1,6 +1,6 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { handleApi } from "./api.ts";
 
@@ -38,7 +38,7 @@ function fileFor(pathname: string): string | null {
   const decoded = decodeURIComponent(pathname);
   const cleaned = normalize(decoded).replace(/^(\.\.(\/|\\|$))+/, "");
   const full = resolve(join(root, cleaned));
-  if (full !== root && !full.startsWith(root + "/")) return null;
+  if (full !== root && !full.startsWith(root + sep)) return null;
   return full;
 }
 

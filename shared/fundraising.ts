@@ -4,7 +4,7 @@ import type { ListingInput } from "./scoring.ts";
 export const BENCHMARK_STATS = {
   top20ModelPct: 41.8,
   top20AgeRulePct: 28.7,
-  top20AgeRuleBestTieBreakPct: 31.6,
+  top20AgeRuleBestTieBreakPct: 31.5,
   top20RandomPct: 20.0,
   pick1In5ModelPct: 52.5,
   /** Exact 1-in-5 fold-matched expectation: age rule 38.7%. */
@@ -269,9 +269,9 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     id: "wait-bruno",
     name: "Bruno",
     rescueId: "raintree",
-    photoUrl: "/samples/labrador.jpg",
+    photoUrl: "/samples/bruno-retriever.jpg",
     dailyCostCents: DEFAULT_DAILY_COST_CENTS,
-    pWait100: 0.459721,
+    pWait100: 0.218783,
     listing: {
       ...DEMO_BASE,
       name: "Bruno",
@@ -294,9 +294,9 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     id: "wait-tessa",
     name: "Tessa",
     rescueId: "raintree",
-    photoUrl: "/samples/spaniel.jpg",
+    photoUrl: "/samples/tessa-mixed.jpg",
     dailyCostCents: DEFAULT_DAILY_COST_CENTS,
-    pWait100: 0.788243,
+    pWait100: 0.879321,
     listing: {
       ...DEMO_BASE,
       name: "Tessa",
@@ -345,9 +345,9 @@ export const DEMO_WAITING_PET_SPECS: readonly DemoWaitingPetSpec[] = [
     id: "wait-nori",
     name: "Nori",
     rescueId: "eastmarket",
-    photoUrl: "/samples/cat.jpg",
+    photoUrl: "/samples/nori-tabby.jpg",
     dailyCostCents: DEFAULT_DAILY_COST_CENTS,
-    pWait100: 0.615771,
+    pWait100: 0.367637,
     listing: {
       ...DEMO_BASE,
       name: "Nori",

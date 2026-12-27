@@ -186,4 +186,25 @@ export const CREDITS = [
     url: "https://commons.wikimedia.org/wiki/File:Young_mixed-breed_dog_(aka).jpg",
     note: "Resized for demo waiting pet listing (Bobby).",
   },
+  {
+    file: "Golden_Retriever_medium-to-light-coat.jpg",
+    author: "Morphdog",
+    license: "CC BY-SA 4.0",
+    url: "https://commons.wikimedia.org/wiki/File:Golden_Retriever_medium-to-light-coat.jpg",
+    note: "Resized for demo waiting pet listing (Bruno).",
+  },
+  {
+    file: "Mixed_breed_dog.jpg",
+    author: "Olga Ernst",
+    license: "CC BY-SA 4.0",
+    url: "https://commons.wikimedia.org/wiki/File:Mixed_breed_dog.jpg",
+    note: "Resized for demo waiting pet listing (Tessa).",
+  },
+  {
+    file: "Orange_tabby_cat_sitting_on_fallen_leaves-Hisashi-01A.jpg",
+    author: "Hisashi from Japan (derivative work)",
+    license: "CC BY-SA 2.0",
+    url: "https://commons.wikimedia.org/wiki/File:Orange_tabby_cat_sitting_on_fallen_leaves-Hisashi-01A.jpg",
+    note: "Resized for demo waiting pet listing (Nori).",
+  },
 ];

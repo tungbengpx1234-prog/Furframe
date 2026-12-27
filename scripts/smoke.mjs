@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import * as ort from "onnxruntime-web";
 
@@ -39,17 +40,17 @@ async function score(session, file) {
   };
 }
 
-const lite = await ort.InferenceSession.create(new URL("../public/models/furframe_lite_effb0_int8.onnx", import.meta.url).pathname, {
+const lite = await ort.InferenceSession.create(fileURLToPath(new URL("../public/models/furframe_lite_effb0_int8.onnx", import.meta.url)), {
   executionProviders: ["wasm"],
   graphOptimizationLevel: "all",
 });
-const adopt = await ort.InferenceSession.create(new URL("../public/models/furframe_adoption_lgbm.onnx", import.meta.url).pathname, {
+const adopt = await ort.InferenceSession.create(fileURLToPath(new URL("../public/models/furframe_adoption_lgbm.onnx", import.meta.url)), {
   executionProviders: ["wasm"],
   graphOptimizationLevel: "all",
 });
 
-const lab = await score(lite, new URL("../public/samples/labrador.jpg", import.meta.url).pathname);
-const tower = await score(lite, new URL("../public/samples/eiffel.jpg", import.meta.url).pathname);
+const lab = await score(lite, fileURLToPath(new URL("../public/samples/labrador.jpg", import.meta.url)));
+const tower = await score(lite, fileURLToPath(new URL("../public/samples/eiffel.jpg", import.meta.url)));
 const features = new Float32Array(prep.adoption_model.feature_order.length);
 features.fill(Number.NaN);
 features[0] = 1;

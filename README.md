@@ -91,21 +91,44 @@ In a real deployment the shelter or PetFinder.my would be the merchant of record
 
 ## Run locally
 
-Node 22.
+Node 22+ (tested on Node 24). Build before running tests because browser and server tests use `dist/` and `build/server.mjs`.
+
+### Main local run (Node + PostgreSQL / PGlite)
 
 ```bash
 npm install
+npm run build
 npm test
 npm run smoke
-npm run dev
+npm start
 ```
 
-Open http://127.0.0.1:5173 . The dev server answers `/api/*` with a local JSON ledger (`.dev-data/`, not committed) and Cloudflare's always-pass Turnstile test widget. `npm start` after a build uses Postgres when `DATABASE_URL` is set, and a local PGlite database otherwise. The Worker and D1 remain the Cloudflare path.
+Open http://127.0.0.1:4173 . `npm start` serves both the built frontend and `/api/*`: it uses PostgreSQL when `DATABASE_URL` is set, and a local PGlite database otherwise. The `migrations/` folder is for this Node server (PostgreSQL / PGlite).
+
+### Local Cloudflare Worker + D1 (verified)
 
 ```bash
 npm run build
+npx wrangler dev --local --port 8787 --ip 127.0.0.1 \
+  --var TURNSTILE_SITE_KEY:1x00000000000000000000AA \
+  --var TURNSTILE_SECRET:1x0000000000000000000000000000000AA
+```
+
+Open http://127.0.0.1:8787 . This runs the Cloudflare Worker with a local D1 database and Cloudflare's always-pass Turnstile test keys. The Worker upgrades D1 automatically via `migrate()` (Worker tự nâng cơ sở dữ liệu D1 bằng hàm `migrate()`; thư mục `migrations/` chỉ dành cho bản Node với PostgreSQL / PGlite).
+
+### Vite dev server and static preview
+
+```bash
+npm run dev
+```
+
+Open http://127.0.0.1:5173 . The dev server answers `/api/*` (including `/api/waiting-pets`) with a local JSON ledger (`.dev-data/`, not committed) and Cloudflare's always-pass Turnstile test widget.
+
+```bash
 npm run preview
 ```
+
+**Note:** `npm run preview` (`vite preview`) serves static files only and has **no `/api/*` backend**; the app falls back to a browser-local ledger. Use `npm start` or `wrangler dev --local` when you need the API.
 
 `npm run deploy` builds and runs `wrangler deploy`. It needs `CLOUDFLARE_API_TOKEN` and the Turnstile secret. Do not commit either.
 
@@ -113,14 +136,22 @@ The page sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embed
 
 ## Demo photos
 
-Public Wikimedia files only. None are from the competition set.
+Public Wikimedia Commons files only. None are from the competition set. Every user sample and demo waiting pet uses a distinct photo.
 
-| File | Credit |
-|---|---|
-| `public/samples/labrador.jpg` | Elf; retouched by Djmirko and FT2. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:YellowLabradorLooking_new.jpg). |
-| `public/samples/spaniel.jpg` | Lokal Profil. [CC BY 2.5](https://commons.wikimedia.org/wiki/File:Welsh_Springer_Spaniel.jpg). Resized. |
-| `public/samples/cat.jpg` | Alvesgaspar. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:Cat_November_2010-1a.jpg). Resized. |
-| `public/samples/eiffel.jpg` | Benh LIEU SONG. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:Tour_Eiffel_Wikimedia_Commons.jpg). Resized. |
+| File | Used by | Credit |
+|---|---|---|
+| `public/samples/labrador.jpg` | Sample (Sunny) | Elf; retouched by Djmirko and FT2. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:YellowLabradorLooking_new.jpg). |
+| `public/samples/spaniel.jpg` | Sample (Bryn) | Lokal Profil. [CC BY 2.5](https://commons.wikimedia.org/wiki/File:Welsh_Springer_Spaniel.jpg). Resized. |
+| `public/samples/cat.jpg` | Sample (Miso) | Alvesgaspar. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:Cat_November_2010-1a.jpg). Resized. |
+| `public/samples/eiffel.jpg` | Sample (Not a pet) | Benh LIEU SONG. [CC BY-SA 3.0](https://commons.wikimedia.org/wiki/File:Tour_Eiffel_Wikimedia_Commons.jpg). Resized. |
+| `public/samples/bruno-retriever.jpg` | Waiting pet (Bruno) | Morphdog. [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Golden_Retriever_medium-to-light-coat.jpg). Resized. |
+| `public/samples/tessa-mixed.jpg` | Waiting pet (Tessa) | Olga Ernst. [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Mixed_breed_dog.jpg). Resized. |
+| `public/samples/mixed-dog.jpg` | Waiting pet (Bobby) | André Karwath aka Aka. [CC BY-SA 2.5](https://commons.wikimedia.org/wiki/File:Young_mixed-breed_dog_(aka).jpg). Resized. |
+| `public/samples/nori-tabby.jpg` | Waiting pet (Nori) | Hisashi from Japan (derivative work). [CC BY-SA 2.0](https://commons.wikimedia.org/wiki/File:Orange_tabby_cat_sitting_on_fallen_leaves-Hisashi-01A.jpg). Resized. |
+| `public/samples/calico.jpg` | Waiting pet (Marigold) | Terragio67. [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Calico_cat,_-_Assisi,_Italy.jpg). Resized. |
+| `public/samples/tabby-blue.jpg` | Waiting pet (Iris) | AdinaVoicu. [CC0](https://commons.wikimedia.org/wiki/File:Tabby_cat_with_blue_eyes-3336579.jpg). Resized. |
+| `public/samples/puppy.jpg` | Waiting pet (Pip) | Richard Bartz, Munich aka Makro Freak. [CC BY-SA 2.5](https://commons.wikimedia.org/wiki/File:Keeshond_Siberian_Husky_crossbreed_puppy.jpg). Resized. |
+| `public/samples/kitten.jpg` | Waiting pet (Clove) | André Karwath aka Aka. [CC BY-SA 2.5](https://commons.wikimedia.org/wiki/File:Six_weeks_old_cat_(aka).jpg). Resized. |
 
 ## Submission files
 

@@ -4,6 +4,7 @@ import {
   formatAgeMonths,
   formatMoney,
   goalCentsForDaily,
+  isFairnessProtectedAge,
   DEFAULT_DAILY_COST_CENTS,
   photoGapLabel,
   selectWaitingOrder,
@@ -39,7 +40,7 @@ import {
   localWaitingPetById,
   saveLocalRescuePet,
 } from "./browser-ledger";
-import { clearMoneyWidgets, mountFundraisingForm, mountMoneyForm, type FrozenCardRecord } from "./money";
+import { clearMoneyWidgets, mountFundraisingForm, mountMoneyForm, mountShareDonationForm, type FrozenCardRecord } from "./money";
 import { adoptionCardLabel, adoptionCardLines, drawAdoptionCard, drawEnhanced, drawPoster, type AdoptionCardText } from "./render";
 import { CREDITS, SAMPLES, type Sample } from "./samples";
 
@@ -158,6 +159,7 @@ export class App {
   waitingPetsLoaded = false;
   waitingPetsError = "";
   waitingPetIndex = 0;
+  private startSampleFiles = new Set<string>();
   private startPetAnnounce = "";
   rescueStatus = "";
   rescueBusy = false;
@@ -354,6 +356,11 @@ export class App {
     nameInput.addEventListener("input", () => {
       this.startPetName = nameInput.value;
     });
+    const selectName = () => {
+      if (nameInput.value) nameInput.select();
+    };
+    nameInput.addEventListener("focus", selectName);
+    nameInput.addEventListener("click", selectName);
 
     const continueBtn = h(
       "button",
@@ -413,14 +420,12 @@ export class App {
 
   private async openStartWithSamples() {
     this.flowMode = "fundraising";
-    if (!this.startPetName) this.startPetName = "Sunny";
     this.go("/start");
     await this.addStartSamplePair();
   }
 
   private async addStartSamplePair() {
     this.flowMode = "fundraising";
-    if (!this.startPetName) this.startPetName = "Sunny";
     this.startError = "";
     this.startRetryKind = null;
     this.startStatus = "Loading sample photos…";
@@ -431,6 +436,7 @@ export class App {
       if (this.startPhotos.length >= 6) break;
       try {
         const loaded = await this.decodeSample(sample);
+        this.startSampleFiles.add(sample.file);
         this.startPhotos.push({
           id: crypto.randomUUID(),
           name: sample.label,
@@ -465,13 +471,13 @@ export class App {
       return;
     }
     this.flowMode = "fundraising";
-    if (!this.startPetName && sample.id !== "eiffel") this.startPetName = sample.listing.name;
     this.startError = "";
     this.startRetryKind = null;
     this.startStatus = `Loading ${sample.label}…`;
     this.paintStartPhotos();
     try {
       const loaded = await this.decodeSample(sample);
+      this.startSampleFiles.add(sample.file);
       this.startPhotos.push({
         id: crypto.randomUUID(),
         name: sample.label,
@@ -753,13 +759,26 @@ export class App {
     });
   }
 
+  private avoidSamplePhotoCollision() {
+    if (this.startSampleFiles.size === 0 || this.waitingPets.length === 0) return;
+    const current = this.waitingPets[this.waitingPetIndex];
+    if (current && this.startSampleFiles.has(current.photoUrl)) {
+      const alt = this.waitingPets.findIndex((p) => !this.startSampleFiles.has(p.photoUrl));
+      if (alt >= 0) this.waitingPetIndex = alt;
+    }
+  }
+
   private async ensureWaitingPets(forceReload = false) {
-    if (this.waitingPetsLoaded && !forceReload) return;
+    if (this.waitingPetsLoaded && !forceReload) {
+      this.avoidSamplePhotoCollision();
+      return;
+    }
     const loaded = await loadWaitingPets();
     this.waitingPets = selectWaitingOrder(loaded.pets);
     this.waitingPetsError = loaded.error ?? "";
     this.waitingPetsLoaded = true;
     if (this.waitingPetIndex >= this.waitingPets.length) this.waitingPetIndex = 0;
+    this.avoidSamplePhotoCollision();
   }
 
   private rescuePage(): HTMLElement {
@@ -2424,11 +2443,17 @@ export class App {
       type WaitingView = {
         id: string;
         name: string;
+        species?: number;
+        age_months?: number;
+        rescue_id?: string;
         rescue_name: string;
         daily_cost_cents: number;
         goal_cents: number;
         funded_cents: number;
+        remaining_cents?: number;
+        p_wait_100?: number;
         photo_url?: string;
+        is_local?: boolean;
       };
       type CardView = {
         pet_name?: string;
@@ -2487,11 +2512,17 @@ export class App {
             ? {
                 id: localPet.id,
                 name: localPet.name,
+                species: localPet.species,
+                age_months: localPet.ageMonths,
+                rescue_id: localPet.rescueId,
                 rescue_name: localPet.rescueName,
                 daily_cost_cents: localPet.dailyCostCents,
                 goal_cents: localPet.goalCents,
                 funded_cents: localPet.fundedCents,
+                remaining_cents: Math.max(0, localPet.goalCents - localPet.fundedCents),
+                p_wait_100: localPet.pWait100,
                 photo_url: localPet.photoUrl,
+                is_local: localPet.isLocal,
               }
             : null,
         };
@@ -2505,31 +2536,6 @@ export class App {
       }
       cardNodes.push(h("h2", {}, petLabel));
 
-      // Only show "[Pet] is helping feed [Rescue pet]" when the user actually contributed (not skipped).
-      if (wp) {
-        const pctFunded = Math.min(100, Math.round((wp.funded_cents / Math.max(1, wp.goal_cents)) * 100));
-        cardNodes.push(
-          h("p", { id: "share-helping-line", class: "gap-banner" }, `${petLabel} is helping feed ${wp.name}`),
-          h(
-            "p",
-            { id: "share-progress" },
-            `30 days of care: ${formatMoney(wp.goal_cents)}. Funded so far: ${formatMoney(wp.funded_cents)}. (${wp.rescue_name})`,
-          ),
-          h(
-            "div",
-            {
-              class: "progress-track",
-              role: "progressbar",
-              "aria-label": `30-day care funding for ${wp.name}`,
-              "aria-valuenow": String(wp.funded_cents),
-              "aria-valuemin": "0",
-              "aria-valuemax": String(wp.goal_cents),
-            },
-            h("div", { class: "progress-fill", style: `width:${pctFunded}%` }),
-          ),
-        );
-      }
-
       const storyText = (card.story || "").trim();
       const redundantFundedStory =
         wp &&
@@ -2539,14 +2545,128 @@ export class App {
       if (storyText && !redundantFundedStory) {
         cardNodes.push(h("p", {}, storyText));
       }
-      cardNodes.push(
-        h(
+
+      if (wp) {
+        const goalCents = wp.goal_cents || wp.daily_cost_cents * 30;
+        const fundedCents = wp.funded_cents;
+        const pctFunded = Math.min(100, Math.round((fundedCents / Math.max(1, goalCents)) * 100));
+        const ageMonths = wp.age_months ?? 36;
+        const pWait100 = wp.p_wait_100 ?? 0.5;
+        const fairnessSlot = isFairnessProtectedAge(ageMonths) && pWait100 < 0.35;
+        const whyLine = waitRateSentence(pWait100, fairnessSlot);
+
+        const progressText = h(
           "p",
-          { class: "hint" },
-          card.appeal == null ? "" : `Lite appeal ${points(card.appeal)}. `,
-          card.p30 == null ? "" : `${pct(card.p30)} chance within 30 days. `,
-          card.wait_band || "",
-        ),
+          { id: "share-progress" },
+          `30 days of care: ${formatMoney(goalCents)}. Funded so far: ${formatMoney(fundedCents)}. (${wp.rescue_name})`,
+        );
+        const progressFill = h("div", { class: "progress-fill", id: "share-progress-fill", style: `width:${pctFunded}%` });
+        const progressBar = h(
+          "div",
+          {
+            class: "progress-track",
+            id: "share-progress-bar",
+            role: "progressbar",
+            "aria-label": `30-day care funding for ${wp.name}`,
+            "aria-valuenow": String(fundedCents),
+            "aria-valuemin": "0",
+            "aria-valuemax": String(goalCents),
+          },
+          progressFill,
+        );
+
+        const waitingHeadNodes: Node[] = [];
+        if (wp.photo_url) {
+          waitingHeadNodes.push(
+            h("img", {
+              class: "waiting-photo",
+              id: "share-waiting-photo",
+              src: wp.photo_url,
+              alt: `${wp.name}, ${wp.species === 2 ? "cat" : "dog"}`,
+            }),
+          );
+        }
+        waitingHeadNodes.push(
+          h(
+            "div",
+            {},
+            h("span", { class: "badge-demo" }, "Waiting rescue pet (demo)"),
+            h("h3", { id: "share-waiting-name" }, wp.name),
+            h("p", { class: "hint" }, wp.rescue_name),
+          ),
+        );
+
+        cardNodes.push(
+          h("p", { id: "share-helping-line", class: "gap-banner" }, `${petLabel} is helping feed ${wp.name}`),
+          h(
+            "article",
+            { class: "panel waiting-card", id: "share-waiting-pet", "data-waiting-pet-id": wp.id },
+            h("div", { class: "waiting-head" }, ...waitingHeadNodes),
+            h("p", { id: "share-why-line" }, whyLine),
+            progressText,
+            progressBar,
+          ),
+        );
+
+        const makeOneSecondary = h("a", { class: "button button-quiet", href: "/start", id: "share-make-one" }, "Make one for your pet");
+
+        if (fundedCents >= goalCents) {
+          cardNodes.push(
+            h(
+              "div",
+              { class: "panel", id: "share-fully-funded", role: "status" },
+              h("p", {}, `${wp.name} reached the ${formatMoney(goalCents)} 30-day care goal! Thank you — you can help another waiting pet.`),
+              h(
+                "div",
+                { class: "actions" },
+                h("a", { class: "button", href: "/start", id: "share-help-another" }, "Help another waiting pet"),
+                makeOneSecondary,
+              ),
+            ),
+          );
+          host.replaceChildren(...cardNodes);
+          return;
+        }
+
+        const donateHost = h("div", { id: "share-donate-host" });
+        cardNodes.push(donateHost);
+        host.replaceChildren(...cardNodes);
+
+        const waitingPetModel: WaitingPet = {
+          id: wp.id,
+          name: wp.name,
+          species: wp.species === 2 ? 2 : 1,
+          ageMonths,
+          rescueId: (wp.rescue_id as RescueId) || "raintree",
+          rescueName: wp.rescue_name,
+          photoUrl: wp.photo_url || "",
+          dailyCostCents: wp.daily_cost_cents || DEFAULT_DAILY_COST_CENTS,
+          goalCents,
+          fundedCents,
+          pWait100,
+          reasons: [],
+          isDemo: true,
+          isLocal: wp.is_local,
+          fairnessSlot,
+        };
+
+        clearMoneyWidgets();
+        await mountShareDonationForm(donateHost, {
+          waitingPet: waitingPetModel,
+          ownerPetName: petLabel,
+          secondaryAction: makeOneSecondary,
+          onFunded: (update) => {
+            const newPct = Math.min(100, Math.round((update.fundedCents / Math.max(1, update.goalCents)) * 100));
+            progressText.textContent = `30 days of care: ${formatMoney(update.goalCents)}. Funded so far: ${formatMoney(update.fundedCents)}. (${wp.rescue_name})`;
+            progressBar.setAttribute("aria-valuenow", String(update.fundedCents));
+            progressBar.setAttribute("aria-valuemax", String(update.goalCents));
+            progressFill.style.width = `${newPct}%`;
+          },
+        });
+        return;
+      }
+
+      cardNodes.push(
         h(
           "div",
           { class: "actions" },

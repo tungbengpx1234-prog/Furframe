@@ -735,16 +735,23 @@ export async function mountFundraisingForm(
     }
   };
 
+  let submitting = false;
+
   skipBtn.addEventListener("click", () => {
+    if (submitting) return;
     const restoreAmountCents = selectedAmountCents();
     const record = freezeRecord("skip");
     if (!record) return;
+    submitting = true;
+    submitBtn.disabled = true;
+    skipBtn.disabled = true;
     showSending(record);
     void finishSkip(record, restoreAmountCents);
   });
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (submitting) return;
     status.textContent = "";
     const botToken = localCheck() ? (human.checked ? LOCAL_BOT_TOKEN : "") : tokenBox.turnstile;
     if (!botToken) {
@@ -758,8 +765,298 @@ export async function mountFundraisingForm(
     }
     const record = freezeRecord("gift");
     if (!record) return;
+    submitting = true;
+    submitBtn.disabled = true;
+    skipBtn.disabled = true;
     showSending(record);
     void finishGift(record);
+  });
+
+  if (options.restore) {
+    nameInput.value = options.restore.contributorName;
+    const preset = presetValues.find((item) => item.cents === options.restore!.amountCents);
+    const radios = presetRow.querySelectorAll<HTMLInputElement>("input[name='fund-amt']");
+    if (preset) {
+      for (const radio of radios) radio.checked = radio.value === String(options.restore.amountCents);
+    } else {
+      for (const radio of radios) radio.checked = radio.value === "other";
+      customInput.disabled = false;
+      customInput.value = String(options.restore.amountCents / 100);
+    }
+  }
+
+  updateDaysNote();
+  host.replaceChildren(form);
+  if (!localCheck() && window.turnstile && config.turnstileSiteKey) {
+    widgets.push(
+      window.turnstile.render(widget, {
+        sitekey: config.turnstileSiteKey,
+        callback: (token) => {
+          tokenBox.turnstile = token;
+        },
+        "error-callback": () => {
+          status.textContent = "The bot check failed to run.";
+        },
+      }),
+    );
+  }
+}
+
+
+export type ShareDonationUpdate = {
+  waitingPetId: string;
+  amountCents: number;
+  goalCents: number;
+  fundedCents: number;
+  remainingCents: number;
+  held: boolean;
+  reasons: string[];
+  receiptText: string;
+};
+
+/**
+ * Donation form for the shared card (/c/<id>). Reuses the exact same config, bot check,
+ * form token, idempotency key, and postCheckout (/api/checkout or browser-ledger) path as
+ * mountFundraisingForm — no second money-writing path.
+ */
+export async function mountShareDonationForm(
+  host: HTMLElement,
+  options: {
+    waitingPet: WaitingPet;
+    ownerPetName: string;
+    onFunded: (update: ShareDonationUpdate) => void;
+    secondaryAction?: HTMLElement;
+    restore?: { amountCents: number; contributorName: string; error: string; openedAt: number };
+  },
+): Promise<void> {
+  host.replaceChildren(h("p", { class: "hint" }, "Loading the simulated support form…"));
+  let config: Config;
+  const localCheck = () => config.botCheck === "local";
+  try {
+    config = await loadConfig();
+    if (!localCheck()) await loadScript();
+  } catch (error) {
+    const retryBtn = h("button", { type: "button", class: "button button-quiet", id: "fund-retry" }, "Try again");
+    retryBtn.addEventListener("click", () => {
+      configPromise = null;
+      void mountShareDonationForm(host, options);
+    });
+    host.replaceChildren(
+      h("p", { class: "warning", role: "alert" }, error instanceof Error ? error.message : "Could not load the form."),
+      retryBtn,
+    );
+    return;
+  }
+
+  const pet = options.waitingPet;
+  const tokenBox = { turnstile: "" };
+  const openedAt = options.restore?.openedAt ?? Date.now();
+  const status = h("p", { id: "fund-status", class: "form-status", role: "status", "aria-live": "polite" });
+  if (options.restore?.error) status.textContent = options.restore.error;
+
+  const presetValues: { value: string; cents: number | null; label: string }[] = [300, 500, 1500].map((cents) => ({
+    value: String(cents),
+    cents,
+    label: donationPresetLabel(cents, pet.dailyCostCents),
+  }));
+  presetValues.push({ value: "other", cents: null, label: "Other" });
+
+  const customInput = h("input", {
+    id: "fund-custom-amount",
+    type: "number",
+    min: "1",
+    max: "100",
+    step: "1",
+    value: "15",
+    inputmode: "decimal",
+    "aria-label": "Other simulated amount in US dollars",
+    disabled: "true",
+  }) as HTMLInputElement;
+
+  const daysNote = h("p", { id: "fund-days-note", class: "hint" });
+
+  const selectedAmountCents = (): number => {
+    const picked = form.querySelector<HTMLInputElement>("input[name='fund-amt']:checked")?.value ?? "300";
+    if (picked === "other") {
+      const dollars = Number(customInput.value);
+      return Number.isFinite(dollars) && dollars > 0 ? Math.round(dollars * 100) : 0;
+    }
+    return Number(picked) || 300;
+  };
+
+  const updateDaysNote = () => {
+    const cents = selectedAmountCents();
+    const isOther = form.querySelector<HTMLInputElement>("input[name='fund-amt']:checked")?.value === "other";
+    customInput.disabled = !isOther;
+    const otherWrap = form.querySelector<HTMLElement>(".fund-other-wrap");
+    if (otherWrap) otherWrap.hidden = !isOther;
+    if (cents <= 0) {
+      daysNote.textContent = "Enter a simulated amount from $1 to $100.";
+      return;
+    }
+    const days = formatDaysForAmount(cents, pet.dailyCostCents);
+    daysNote.textContent = `${formatMoney(cents)} covers ${days} of care for ${pet.name} (${formatMoney(pet.dailyCostCents)}/day). Simulated.`;
+  };
+
+  const presetRow = h("div", { class: "choice-row" });
+  presetValues.forEach((item, idx) => {
+    const input = h("input", { type: "radio", name: "fund-amt", value: item.value }) as HTMLInputElement;
+    if (idx === 0) input.checked = true;
+    input.addEventListener("change", updateDaysNote);
+    presetRow.append(h("label", { class: "choice" }, input, item.label));
+  });
+  customInput.addEventListener("input", updateDaysNote);
+
+  const nameInput = h("input", { id: "fund-who", type: "text", maxlength: "40", autocomplete: "name", placeholder: "Optional" }) as HTMLInputElement;
+  const honeypot = h("input", { type: "text", tabindex: "-1", autocomplete: "off" }) as HTMLInputElement;
+  const honeypotWrap = h("label", { class: "hp" }, "Website", honeypot);
+  const widget = h("div", { class: "turnstile" });
+  const human = h("input", { type: "checkbox", id: "fund-human" }) as HTMLInputElement;
+  const humanRow = localCheck() ? h("label", { class: "choice" }, human, "I am a person submitting a simulated gift. (Demo bot check.)") : null;
+
+  const submitBtn = h("button", { type: "submit", class: "button", id: "fund-submit" }, `Help feed ${pet.name} (demo)`) as HTMLButtonElement;
+  const actionsRow = h("div", { class: "actions" }, submitBtn, options.secondaryAction ?? null);
+
+  const form = h(
+    "form",
+    { class: "stack-form fund-form", id: "fundraising-form", "data-waiting-pet-id": pet.id },
+    h("p", { class: "sim-pill" }, "Simulated. No money moves."),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, `Support ${pet.name}'s 30-day care (simulated)`),
+      presetRow,
+      h("label", { class: "field fund-other-wrap", hidden: "true" }, "Other amount (US dollars)", customInput),
+      daysNote,
+    ),
+    h("label", { class: "field" }, "Your name on the receipt (optional)", nameInput),
+    honeypotWrap,
+    localCheck() ? humanRow : widget,
+    h("p", { class: "demo-payment-note", id: "demo-payment-note" }, h("strong", {}, "Demo payment. No card needed. No money moves.")),
+    actionsRow,
+    status,
+  );
+
+  const restoreForm = (amountCents: number, contributorName: string, error = GIFT_ERROR) => {
+    void mountShareDonationForm(host, {
+      ...options,
+      restore: { amountCents, contributorName, error, openedAt },
+    });
+  };
+
+  let submitting = false;
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (submitting) return;
+    status.textContent = "";
+    const botToken = localCheck() ? (human.checked ? LOCAL_BOT_TOKEN : "") : tokenBox.turnstile;
+    if (!botToken) {
+      status.textContent = localCheck() ? "Tick the box that says you are a person." : "Wait for the bot check to finish.";
+      return;
+    }
+    const amountCents = selectedAmountCents();
+    if (amountCents < 100 || amountCents > 10000) {
+      status.textContent = "Enter a simulated amount from $1 to $100.";
+      return;
+    }
+
+    submitting = true;
+    submitBtn.disabled = true;
+    const contributorName = nameInput.value;
+    const hpValue = honeypot.value;
+    const idempotencyKey = crypto.randomUUID();
+    const local = browserLedger || Boolean(pet.isLocal);
+
+    host.replaceChildren(
+      h(
+        "p",
+        { id: "fund-sending", class: "form-status", role: "status", "aria-live": "polite" },
+        `Sending ${formatMoney(amountCents)} to feed ${pet.name}… (demo)`,
+      ),
+    );
+
+    let checkoutToken: string;
+    try {
+      checkoutToken = local ? "browser-local" : await fetchFormToken();
+    } catch {
+      restoreForm(amountCents, contributorName);
+      return;
+    }
+
+    const checkout = await postCheckout(
+      {
+        kind: "donation",
+        amountCents,
+        rescueId: pet.rescueId,
+        petName: options.ownerPetName,
+        displayName: contributorName,
+        waitingPetId: pet.id,
+        turnstileToken: botToken || LOCAL_BOT_TOKEN,
+        formToken: checkoutToken,
+        honeypot: hpValue,
+        idempotencyKey,
+      },
+      openedAt,
+      local,
+    );
+
+    if (checkout.state !== "recorded") {
+      if (checkout.state === "unknown") {
+        const unknownNodes: Node[] = [
+          h("p", { id: "fund-status", class: "form-status", role: "status", "aria-live": "polite" }, GIFT_UNKNOWN),
+        ];
+        if (options.secondaryAction) unknownNodes.push(h("div", { class: "actions" }, options.secondaryAction));
+        host.replaceChildren(...unknownNodes);
+        return;
+      }
+      restoreForm(amountCents, contributorName);
+      return;
+    }
+
+    const body = checkout.body;
+    const held = Boolean(body.held);
+    const recordedAmount = body.amountCents ?? amountCents;
+    const goalCents = body.goalCents ?? pet.goalCents;
+    const fundedCents = body.fundedCents ?? (held ? pet.fundedCents : pet.fundedCents + recordedAmount);
+    const remainingCents = body.remainingCents ?? Math.max(0, goalCents - fundedCents);
+    const heldNote = held
+      ? " It was held out of the totals (duplicate or too fast)."
+      : ` Thank you for helping feed ${pet.name} (${formatMoney(recordedAmount)} demo gift).`;
+    const receiptText = `Simulated receipt recorded. No money moved.${heldNote}`;
+
+    const receiptNodes: Node[] = [
+      h("p", { id: "fund-status", class: "form-status", role: "status", "aria-live": "polite" }, receiptText),
+    ];
+    if (remainingCents <= 0) {
+      receiptNodes.push(
+        h(
+          "div",
+          { class: "delta", id: "share-fully-funded", role: "status" },
+          h("p", {}, `${pet.name} reached the ${formatMoney(goalCents)} 30-day care goal! Help another waiting pet.`),
+          h(
+            "div",
+            { class: "actions" },
+            h("a", { class: "button", href: "/start", id: "share-help-another" }, "Help another waiting pet"),
+            options.secondaryAction ?? null,
+          ),
+        ),
+      );
+    } else if (options.secondaryAction) {
+      receiptNodes.push(h("div", { class: "actions" }, options.secondaryAction));
+    }
+    host.replaceChildren(...receiptNodes);
+
+    options.onFunded({
+      waitingPetId: pet.id,
+      amountCents: recordedAmount,
+      goalCents,
+      fundedCents,
+      remainingCents,
+      held,
+      reasons: body.reasons ?? [],
+      receiptText,
+    });
   });
 
   if (options.restore) {

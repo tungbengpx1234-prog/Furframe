@@ -1,15 +1,12 @@
-# FurFrame Photo Coach
+# FurFrame: Share Your Pet's Photo to Help a Shelter Pet at Risk of a Long Wait
 
-A free, in-browser listing coach for shelter volunteers, built for the Kaggle hackathon [PetFinder.my AI Fur Good](https://www.kaggle.com/competitions/petfinder-ai-fur-good).
+A shared card pairs a pet owner's photo with a shelter pet at high risk of waiting over 100 days, and invites a simulated gift. Built for the Kaggle hackathon [PetFinder.my AI Fur Good](https://www.kaggle.com/competitions/petfinder-ai-fur-good).
 
-A volunteer adds a pet photo and a few listing fields. The page returns:
+The owner adds up to six photos of their own pet, or taps a sample. The photos are scored on the device, and the photo model picks the best one for the card. The adoption model pairs the card with one pet still waiting at a demo rescue. The owner adds a small simulated gift or skips, then shares the card link. The reader sees the waiting pet first, chooses an amount, and presses "Help feed Tessa (demo)". The page shows a simulated receipt, and the progress line updates.
 
-- a photo appeal score from 0 to 100, plus a percentile of this model's own training scores
-- twelve composition flags, with plain-language retake tips
-- a calibrated probability of adoption within 30 days, and a wait band
-- what-if edits that rerun the adoption model on one changed field
-- a retake comparison that shows the new score next to the previous one
-- a shareable adoption card, and a simulated Portrait Pack
+The photo model still scores photos on the device: appeal, composition flags, and a dog/cat check. It does not choose the shelter pet.
+
+Choosing 1 of 5 listings, the model finds a long-waiting pet about 53% of the time (52.8%, 95% CI 49.8–55.9), versus 39% for the age rule (38.8%) and 28% for a random pick (28.2%), about 14 points ahead of the age rule. This comparison measures ranking by score, not the priority slot or the donation amount. The line "About 7 in 10 similar pets were still waiting after 100 days" uses the group of posts with similar risk.
 
 Inference stays on the device. onnxruntime-web 1.20.1 (WebAssembly, one thread) loads models from this site. Nothing is uploaded unless the person publishes a share card.
 
@@ -63,8 +60,8 @@ Validation, from `metrics.json`, GroupKFold for photos and StratifiedGroupKFold 
 |---|---|
 | Appeal, predict the mean | RMSE 20.59 |
 | Appeal, 12 flags only | RMSE 20.59, Spearman 0.02 |
-| Fast model, EfficientNet-B0 | RMSE 18.58, Spearman 0.38 |
-| Precise model, DINOv2-S | RMSE 17.92, Spearman 0.46 |
+| Fast model, EfficientNet-B0 | RMSE 18.55, Spearman 0.38 |
+| Precise model, DINOv2-S | RMSE 17.94, Spearman 0.46 |
 | Flag mean AUC | 0.864 fast, 0.914 precise |
 | Adoption, class prior | AUC 0.50, QWK 0 |
 | Adoption, logistic baseline | AUC 0.636, QWK 0.216 |
@@ -85,7 +82,7 @@ Assumptions: 3 sessions each, about 25 static requests a session, 4 photos score
 
 Static assets on Cloudflare Workers are free and unlimited. Worker requests, Turnstile, and D1 stay inside free tiers at this volume. Inference is $0 because it runs on the phone. No paid model API. **About $0.00 per 1,000 users per month.** If the account ever passes the free Worker quota, the paid plan is $5 per month.
 
-Illustrative fundraising, labeled as assumptions, not a forecast: if 3% of 1,000 users gave $3, that is about $90 against about $0 cost. A pessimistic case of 1% giving $2 is about $20.
+These 1,000 users are app users counted for infrastructure cost, not the 1,000 card readers in the funds illustration. 1,000 card readers × 3% × $3 = $90 (illustration only). A pessimistic case of 1% of 1,000 card readers giving $2 is about $20. A shelter trial could compare valid donations per 1,000 card reads with the general donate button.
 
 In a real deployment the shelter or PetFinder.my would be the merchant of record. This demo only records the attribution.
 

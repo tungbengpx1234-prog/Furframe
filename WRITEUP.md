@@ -1,57 +1,113 @@
-# FurFrame Photo Coach
+# FurFrame: Share Your Pet's Photo to Help a Shelter Pet at Risk of a Long Wait
 
-Documentation license: CC BY 4.0. Code license: MIT. Entrant: Tung Luu, Kaggle tungluuvn, solo, Vietnam.
+**Subtitle:** A shared card pairs your pet's photo with a shelter pet at high risk of waiting over 100 days, and invites a simulated gift.
 
-## Problem
+## 1. Problem
 
-Shelter volunteers write listings between other jobs. A dull photo or a thin description gets less attention, and attention is how a pet gets a visit. A donate button on its own does not tell the volunteer what to change, and it does not give a pet owner a reason to contribute. The volunteer needs a score they can act on in a few minutes, on a phone, without sending the photo to a server.
+A shelter's donate button does not say which pet needs attention most. Some pets wait far longer than others, and a visitor cannot tell which ones.
 
-## Solution
+FurFrame starts from a photo of the owner's own pet. It turns that photo into a card, pairs the card with one shelter pet at high risk of waiting over 100 days, and lets the reader of the card help that pet. The card says in one line why that pet was picked.
 
-FurFrame is that coach. The volunteer uploads up to five photos and fills species, age, breed, health, fee, and a description. The browser returns an appeal score from 0 to 100, twelve composition flags with short retake tips, a calibrated chance of adoption within 30 days, and a wait band. They retake or pick another photo and the page shows the new numbers beside the previous ones. They can download an adoption card or publish a small share page with a sponsor button.
+## 2. How money moves
 
-A pet owner uses the same coach and can open a Portrait Pack: a center-focus photo and two posters, drawn on the device, behind a pay-what-you-want form suggested at $2 to $3. A supporter who opens a shared card can pledge $1, $3, or $5 a month toward that pet's care. Judges use `/judges` with no account.
+1. **Photo and card.** A pet owner adds up to six photos of their own pet, or taps a sample. The photos are scored on the device, and the photo model picks the best one for the card.
+2. **Pairing.** The adoption model pairs the card with one pet still waiting at a demo rescue, with the fairness rule in section 3.
+3. **Share.** The owner adds a small simulated gift or skips, then shares the card link. Either way the card keeps its waiting pet.
+4. **Gift on the card.** The reader sees the waiting pet first, with one line on why it was picked and a short progress line. They choose an amount and press "Help feed Tessa (demo)".
+5. **Receipt.** The page shows a simulated receipt, and the progress line updates.
 
-## Who pays, and what is simulated
+**Who pays:** the reader of a shared card, or the owner. **Why:** their own pet's photo sits on a card that names one waiting pet. **Who receives:** in this demo, nobody; every gift is simulated and labeled so. In a real deployment the rescue or PetFinder.my would be the merchant of record and receive the money; FurFrame would only record which card and pet it was for.
 
-Two payers, both meant for rescues. Owners pay what they want for the Portrait Pack. Supporters pledge a small monthly amount tied to one pet. In a production deployment the shelter or PetFinder.my would be the merchant of record, and the gift would land in that organization's existing account. This app would only record which pet the gift was for.
+**All money in this demo is test money. No real payment is processed.** The care goal of $0.50 a day, $15 for 30 days, is a demo assumption, not a measured cost of care.
 
-**On this demo, no money moves.** Checkout, pledges, receipts, and the impact ledger are simulated and labeled on every page. Rescue names are fictional. The test card `4242 4242 4242 4242` is checked in the browser and never sent. Writes require a bot check (Cloudflare Turnstile when configured, otherwise an on-page person checkbox), a same-origin check, a 10-write / 10-minute limit, a honeypot, and a form token. Submits under two seconds, duplicates, and honeypot hits are stored and excluded from the public totals. The IP is hashed.
+A card says "Mochi is helping feed Tessa" only when a gift recorded with that card was not held; otherwise it says "Mochi met Tessa, who is still waiting."
 
-## Models in the product
+## 3. The model decides who gets seen
 
-The fast photo model is EfficientNet-B0 with a ridge appeal head, twelve flag heads, and ImageNet dog/cat mass. It is the default, about 5.6 MB, int8. The precise model is DINOv2-S, about 22 MB, loaded only if the person asks. Adoption is LightGBM on 39 features the volunteer can actually type, plus the fast model's outputs on the cover photo. A TF-IDF ridge turns the description into one number. Empty text returns the intercept. There is no paid language-model API.
+The adoption model ranks listings by their probability of waiting over 100 days. We test how often its top pick from five listings truly waited that long.
 
-Preprocessing matches training: EXIF orientation, the whole frame squashed to 224×224 with no crop, RGB divided by 255. If dog and cat probabilities add to less than 0.30 the page warns. Under 0.10 it says no dog or cat was found. It does not block, because some real pets scored near 0.02. The Eiffel Tower sample exists so a judge can see that warning. Appeal on a non-pet photo is not meaningful.
+| Pick 1 of 5 listings | Share waiting after 100 days | 95% CI |
+|---|---:|---|
+| Model | 52.8% | 49.8–55.9 |
+| Age rule (oldest first) | 38.8% | 36.4–41.2 |
+| Random pick | 28.2% | 26.2–30.7 |
+| Model minus age rule (points) | 14.1 | 12.3–15.8 |
 
-What-if tips rerun the adoption model with one edit, such as fee zero, sterilized yes, or a longer description, and show the change in the 30-day chance. They do not rewrite the form. They are associations from a 2019 Malaysian dataset, not proof that the edit causes an adoption.
+Choosing one of five listings, the model finds a long-waiting pet about 53% of the time, versus 39% for the age rule and 28% for a random pick. That is about 14 points ahead of the age rule. The 53% is choosing 1 of 5 listings. This comparison measures ranking by score, not the priority slot or the donation amount.
 
-## Validation
+**Validation:** 14,993 listings from 5,595 rescuers, with five folds grouped by rescuer. One-in-five groups use each fold’s out-of-fold predictions; 95% intervals use a rescuer bootstrap conditional on these predictions.
 
-Photo appeal used 5-fold GroupKFold on 9,912 photos, keeping near-duplicate pairs in the same fold. Predicting the mean scores RMSE 20.59. Twelve flags alone also score 20.59, Spearman 0.02, so the coach never says a flag is worth a number of points. The fast model scores RMSE 18.58 and Spearman 0.38. The precise model scores 17.92 and 0.46. Flag mean ROC-AUC is 0.864 and 0.914. The 2021 winning ensembles were about 16.8 RMSE. These view-based labels are noisy.
+Top-20% recall is the share of all long-waiting pets found in the selected fifth of listings.
 
-The only flag associations that cleared a 95% interval were blur, about −3.8 points, face, about +2.5, and eyes, about −2.5. Eyes being visible did not raise appeal. Those numbers are reported as associations. The action in the product is to retake and read the new score.
+| Top 20% of all listings | Share of all long-waiting pets found | 95% CI |
+|---|---:|---|
+| Model | 42.6% | 40.7–44.8 |
+| Age rule | 28.7% | 26.6–31.2 |
+| Random 20% (budget reference) | 20% | n/a |
 
-Adoption used 5-fold StratifiedGroupKFold by RescuerID on 14,993 listings. A class prior has AUC 0.50 and QWK 0. A logistic baseline has AUC 0.636 and QWK 0.216. The shipped model has AUC 0.704, Brier 0.219, log loss 1.389, and QWK 0.348, or 0.392 with nested rounding thresholds. Dogs 0.378, cats 0.304. Raw ECE on the 30-day probability is 0.023. Nested isotonic calibration brings it to 0.0029. The 2019 leaderboard near 0.45 QWK used rescuer counts and external vision text this app does not have.
+Random selection finds about 20% of long-waiting pets at this selection budget; it is a design reference, with no CI.
 
-Browser parity on 50 images, onnxruntime-web 1.20.1, wasm, one thread: fast-model appeal mean absolute difference 0.37 versus fp32 (max 1.27) at about 71 ms in Node; precise model mean 0.20 (max 0.51) at about 509 ms. LightGBM probabilities match Python within 4e-7. The text score matches within 1e-6. Canvas resampling can move a score by about a point relative to PIL. The Labrador sample is about 45 on the fast model, with a high dog probability.
+**Fairness rule.** In each full block of five, the rule promotes an eligible pet aged 0–2 or 60+ months if the first four contain none and one remains. It does not guarantee a share of views or gifts. Such a card says "Shown by our fairness rule. The model often misses pets this age."
 
-The end-to-end Kaggle notebook reproduces training, validation and export. The repository has weights and aggregate tables only. No competition photos, no competition rows, and no scrape of petfinder.my. Demo photos are CC-licensed Wikimedia files, attributed on the site.
+The line under the photo uses the calibrated band, for example "About 7 in 10 similar pets were still waiting after 100 days." Here "7 in 10" is the group of posts with similar risk. It describes past listings and claims nothing about gifts or adoptions.
 
-## Cost
+## 4. Photo model
 
-Per 1,000 active users a month, assuming three sessions, about 25 static requests a session, four photos scored on the device, and two API calls for 30% of users: static hosting $0, Worker and Turnstile and D1 inside free tiers $0, inference $0. **About $0.00.** Above the free Worker quota the paid plan is $5 a month. An illustrative guess, not a forecast: 3% of users giving $3 is about $90, and 1% giving $2 is about $20, against about $0 cost.
+The photo model supports the flow: it scores the owner's photos on the device and picks the best one for the card. It does not choose the shelter pet.
 
-Care-goal figures in the fundraising demo ($0.50/day, so $15 for 30 days of care) are a demo assumption chosen for the prototype. They are not a measured or sourced cost of caring for a dog or cat.
+| Photo appeal (Pawpularity, 5-fold GroupKFold) | CV RMSE | Spearman |
+|---|---:|---:|
+| Predict the mean (baseline) | 20.59 | n/a |
+| 12 human photo flags, ridge (baseline) | 20.59 | 0.02 |
+| Lite: EfficientNet-B0, int8 (default) | 18.55 | 0.38 |
+| Pro: DINOv2-S, int8 (optional) | 17.94 | 0.46 |
 
-## Deployment and limits
+The default model is about 5.6 MB and runs in the browser. Near-duplicate photos stay in the same fold. The score is a ranking aid from noisy labels, so the app never promises added points.
 
-The site is a static app plus a Worker that only handles `/api/*`. Models are cached in the browser. The live URL is https://furframe.tungbengpx1.workers.dev/, intended to stay up through judging, about May 2027, with no paid plan required at demo volume.
+## 5. Error analysis
 
-Limits: the photo score is a noisy attention signal, not a verdict. The adoption model reflects 2019 Malaysia, with fees in ringgit and a Selangor default outside Malaysia, which the form discloses. Very wide photos are squashed, not cropped, and the page says so. HEIC files that the browser cannot decode ask for a JPEG or PNG. Pro mode has no pet-gate outputs, so the warning always comes from the fast model.
+**Very young pets.** The clearest weakness is pets aged 0 to 2 months. When selecting the top 20% of all listings by score, the model finds only about 16% of long-waiting pets aged 0–2 months (16.3%, 95% CI 13.7–19.2). For ages 24–59 months the figure is 67.0%, and for ages 60+ months 48.1%. The fairness slot exists because of this gap but does not close it.
 
-## Links
+**Noisy labels.** A listing can close because the pet was adopted elsewhere, or stay open after adoption.
 
-- Live app: https://furframe.tungbengpx1.workers.dev/
-- Source: https://github.com/tungbengpx1234-prog/Furframe
-- Notebook: end-to-end training and export notebook attached to the Kaggle Writeup.
+**Old data from one country.** The listings are from Malaysia in 2019 and may not carry over elsewhere or later.
+
+**No causal claim.** The numbers show better ranking of long-waiting pets in held-out folds, not that showing those pets causes more gifts or adoptions.
+
+## 6. Abuse safeguards
+
+- **Bot check.** The Worker validates Turnstile tokens. Separate local/browser demo modes use a checkbox; the recorded local test stubs Turnstile.
+- **Duplicate writes.** Each checkout carries an idempotency key. The same key again returns the original receipt without a second row; the same key with another amount or pet gets 409.
+- **Held records.** Gifts sent too fast, with the honeypot filled, or as duplicates are stored but flagged and left out of the totals.
+- **Rate limit.** Writes are limited per client, whose address is stored only as a hash.
+- **Goal cap.** A gift above the remaining goal is capped, and its replay adds nothing.
+- **Double click.** Pressing the donate button twice records one gift.
+
+## 7. Cost and expected funds
+
+Per 1,000 active users a month (assumed 3 sessions each, about 25 static requests and 4 on-device scorings per session), static assets, Worker, Turnstile and D1 stay in free tiers, so the total is **$0.00**. These 1,000 users are app users counted for infrastructure cost, not the 1,000 card readers in the funds table below. Above the free quota, Workers Paid is $5 a month.
+
+1,000 card readers × 3% × $3 = $90 (illustration only). Every number in this table is an assumption.
+
+| Scenario | Card readers | Share who give | Average gift | Funds per month |
+|---|---:|---:|---:|---:|
+| Low | 1,000 | 1% | $2 | $20 |
+| Middle | 1,000 | 3% | $3 | $90 |
+| High | 1,000 | 6% | $5 | $300 |
+
+Break-even: at $0 hosting, any gift is above cost; if the $5 plan were needed, three $2 gifts would cover it (assumption). Nothing here is measured with real users or money. A shelter trial could compare valid donations per 1,000 card reads with the general donate button.
+
+## 8. What is live, what is simulated
+
+**Live:** on-device photo scoring and choice, the model's choice of waiting pet, the fairness rule, card publishing, the shared card and gift form, Turnstile, and the D1 ledger. **Simulated and labeled:** every gift, receipt and progress total; rescue names are fictional.
+
+## 9. Links and licenses
+
+- Demo: https://furframe.tungbengpx1.workers.dev/
+- Code: https://github.com/tungbengpx1234-prog/Furframe (MIT)
+- Notebook: training, validation and export notebook under Project Files
+- Docs CC BY 4.0; backbones Apache-2.0; onnxruntime-web MIT. No competition data is published. Demo photos are credited Wikimedia Commons files.
+- Photos uploaded in the video (new inputs, not the app's sample photos; resized copies from Wikimedia Commons):
+  - Corgi puppy in a sweater: Rasik², [CC BY 4.0](https://creativecommons.org/licenses/by/4.0), [source](https://commons.wikimedia.org/wiki/File:3_month_old_Corgi_puppy_wearing_Dog_Sweater.jpg).
+  - Black puppy: Mapep, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0), [source](https://commons.wikimedia.org/wiki/File:Dog_puppy.jpg).
+  - Orange tabby cat on a couch: LauraDelga, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0), [source](https://commons.wikimedia.org/wiki/File:Orange_Tabby_Cat_sitting_on_a_couch.jpg).

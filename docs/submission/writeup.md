@@ -33,7 +33,7 @@ The adoption model ranks listings by their probability of waiting over 100 days.
 | Random pick | 28.2% | 26.2–30.7 |
 | Model minus age rule (points) | 14.1 | 12.3–15.8 |
 
-Choosing one of five listings, the model finds a long-waiting pet about 53% of the time, versus 39% for the age rule and 28% for a random pick. That is about 14 points ahead of the age rule. The 53% is choosing 1 of 5 listings. This comparison measures ranking by score, not the priority slot or the donation amount.
+Choosing one of five listings, the model finds a long-waiting pet about 53% of the time, versus 39% for the age rule and 28% for a random pick. That is about 14 points ahead of the age rule. This comparison measures ranking by score, not the fairness slot or the donation amount.
 
 **Validation:** 14,993 listings from 5,595 rescuers, with five folds grouped by rescuer. One-in-five groups use each fold’s out-of-fold predictions; 95% intervals use a rescuer bootstrap conditional on these predictions.
 
@@ -49,7 +49,7 @@ Random selection finds about 20% of long-waiting pets at this selection budget; 
 
 **Fairness rule.** In each full block of five, the rule promotes an eligible pet aged 0–2 or 60+ months if the first four contain none and one remains. It does not guarantee a share of views or gifts. Such a card says "Shown by our fairness rule. The model often misses pets this age."
 
-The line under the photo uses the calibrated band, for example "About 7 in 10 similar pets were still waiting after 100 days." Here "7 in 10" is the group of posts with similar risk. It describes past listings and claims nothing about gifts or adoptions.
+The line under the photo uses the calibrated band, for example "About 7 in 10 similar pets were still waiting after 100 days." Here "7 in 10" is past listings with similar predicted risk. It describes past listings and claims nothing about gifts or adoptions.
 
 ## 4. Photo model
 

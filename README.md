@@ -6,7 +6,7 @@ The owner adds up to six photos of their own pet, or taps a sample. The photos a
 
 The photo model still scores photos on the device: appeal, composition flags, and a dog/cat check. It does not choose the shelter pet.
 
-Choosing 1 of 5 listings, the model finds a long-waiting pet about 53% of the time (52.8%, 95% CI 49.8–55.9), versus 39% for the age rule (38.8%) and 28% for a random pick (28.2%), about 14 points ahead of the age rule. This comparison measures ranking by score, not the priority slot or the donation amount. The line "About 7 in 10 similar pets were still waiting after 100 days" uses the group of posts with similar risk.
+Choosing 1 of 5 listings, the model finds a long-waiting pet about 53% of the time (52.8%, 95% CI 49.8–55.9), versus 39% for the age rule (38.8%) and 28% for a random pick (28.2%), about 14 points ahead of the age rule. This comparison measures ranking by score, not the fairness slot or the donation amount. The line "About 7 in 10 similar pets were still waiting after 100 days" uses past listings with similar predicted risk.
 
 Inference stays on the device. onnxruntime-web 1.20.1 (WebAssembly, one thread) loads models from this site. Nothing is uploaded unless the person publishes a share card.
 

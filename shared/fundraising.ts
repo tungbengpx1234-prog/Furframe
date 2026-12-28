@@ -113,6 +113,17 @@ export function waitRateSentence(pWait100: number, fairnessSlot = false): string
   return waitRateInTen(pWait100).sentence;
 }
 
+/**
+ * Short model reason shown directly under the waiting pet photo on the shared card.
+ * Uses the same calibrated "about X in 10" band as waitRateSentence; fairness-slot pets
+ * keep the fairness sentence. It describes past listings only and makes no claim about gifts.
+ */
+export function waitRateShortSentence(pWait100: number, fairnessSlot = false): string {
+  if (fairnessSlot) return FAIRNESS_SLOT_SENTENCE;
+  const phrase = waitRateInTen(pWait100).phrase;
+  return `${phrase.charAt(0).toUpperCase()}${phrase.slice(1)} similar pets were still waiting after 100 days.`;
+}
+
 export function goalCentsForDaily(dailyCostCents: number): number {
   return Math.max(0, Math.round(dailyCostCents)) * CARE_DAYS;
 }

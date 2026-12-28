@@ -42,6 +42,8 @@ The end-to-end Kaggle notebook reproduces training, validation and export. The r
 
 Per 1,000 active users a month, assuming three sessions, about 25 static requests a session, four photos scored on the device, and two API calls for 30% of users: static hosting $0, Worker and Turnstile and D1 inside free tiers $0, inference $0. **About $0.00.** Above the free Worker quota the paid plan is $5 a month. An illustrative guess, not a forecast: 3% of users giving $3 is about $90, and 1% giving $2 is about $20, against about $0 cost.
 
+Care-goal figures in the fundraising demo ($0.50/day, so $15 for 30 days of care) are a demo assumption chosen for the prototype. They are not a measured or sourced cost of caring for a dog or cat.
+
 ## Deployment and limits
 
 The site is a static app plus a Worker that only handles `/api/*`. Models are cached in the browser. The live URL is https://furframe.tungbengpx1.workers.dev/, intended to stay up through judging, about May 2027, with no paid plan required at demo volume.

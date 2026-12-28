@@ -147,7 +147,7 @@ Public Wikimedia Commons files only. None are from the competition set. Every us
 | `public/samples/bruno-retriever.jpg` | Waiting pet (Bruno) | Morphdog. [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Golden_Retriever_medium-to-light-coat.jpg). Resized. |
 | `public/samples/tessa-mixed.jpg` | Waiting pet (Tessa) | Olga Ernst. [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Mixed_breed_dog.jpg). Resized. |
 | `public/samples/mixed-dog.jpg` | Waiting pet (Bobby) | André Karwath aka Aka. [CC BY-SA 2.5](https://commons.wikimedia.org/wiki/File:Young_mixed-breed_dog_(aka).jpg). Resized. |
-| `public/samples/nori-tabby.jpg` | Waiting pet (Nori) | Hisashi from Japan (derivative work). [CC BY-SA 2.0](https://commons.wikimedia.org/wiki/File:Orange_tabby_cat_sitting_on_fallen_leaves-Hisashi-01A.jpg). Resized. |
+| `public/samples/nori-tabby.jpg` | Waiting pet (Nori) | Hisashi from Japan; derivative work by Caspian blue. [CC BY-SA 2.0](https://commons.wikimedia.org/wiki/File:Orange_tabby_cat_sitting_on_fallen_leaves-Hisashi-01A.jpg). Resized. |
 | `public/samples/calico.jpg` | Waiting pet (Marigold) | Terragio67. [CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:Calico_cat,_-_Assisi,_Italy.jpg). Resized. |
 | `public/samples/tabby-blue.jpg` | Waiting pet (Iris) | AdinaVoicu. [CC0](https://commons.wikimedia.org/wiki/File:Tabby_cat_with_blue_eyes-3336579.jpg). Resized. |
 | `public/samples/puppy.jpg` | Waiting pet (Pip) | Richard Bartz, Munich aka Makro Freak. [CC BY-SA 2.5](https://commons.wikimedia.org/wiki/File:Keeshond_Siberian_Husky_crossbreed_puppy.jpg). Resized. |

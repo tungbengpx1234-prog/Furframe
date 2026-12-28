@@ -10,6 +10,7 @@ import {
   selectWaitingOrder,
   waitRateInTen,
   waitRateSentence,
+  waitRateShortSentence,
   type WaitingPet,
 } from "../shared/fundraising";
 import { descWords, nonLatinNote } from "../shared/text";
@@ -852,7 +853,7 @@ export class App {
               pet.fairnessSlot ? h("span", { class: "badge-demo" }, " 1-in-5 fairness slot") : null,
             ),
             h("p", { class: "hint" }, `${pet.rescueName} · ${band.phrase} still waiting after 100 days.`),
-            h("p", { class: "hint" }, `30 days of care: ${formatMoney(pet.goalCents)} (${formatMoney(pet.dailyCostCents)}/day). Funded so far: ${formatMoney(pet.fundedCents)}.`),
+            h("p", { class: "hint" }, `30 days of care: ${formatMoney(pet.goalCents)} (${formatMoney(pet.dailyCostCents)}/day, demo assumption). Funded so far: ${formatMoney(pet.fundedCents)}.`),
           ),
         );
       });
@@ -2057,7 +2058,7 @@ export class App {
         h(
           "p",
           { id: "waiting-pet-goal" },
-          h("strong", {}, `30 days of care: ${formatMoney(livePet.goalCents)}. Funded so far: ${formatMoney(livePet.fundedCents)}.`),
+          h("strong", {}, `30 days of care: ${formatMoney(livePet.goalCents)} (${formatMoney(livePet.dailyCostCents)}/day, demo assumption). Funded so far: ${formatMoney(livePet.fundedCents)}.`),
         ),
         h(
           "div",
@@ -2424,7 +2425,8 @@ export class App {
 
   private sharePage(id: string): HTMLElement {
     const host = h("div", {}, h("p", {}, "Loading the card…"));
-    const page = h("section", { class: "stack" }, h("h1", {}, "Shared card"), host, h("div", { id: "share-pledge" }));
+    // The card body renders its own heading (the waiting pet's name once the card loads).
+    const page = h("section", { class: "stack share-page" }, host, h("div", { id: "share-pledge" }));
     queueMicrotask(() => void this.loadShare(id, host));
     return page;
   }
@@ -2530,21 +2532,7 @@ export class App {
 
       const petLabel = card.pet_name || "A pet";
       const wp = card.waiting_pet ?? null;
-      const cardNodes: Node[] = [h("p", { class: "sim-pill" }, "Simulated demo card. No real money moved.")];
-      if (card.photo_jpeg) {
-        cardNodes.push(h("img", { class: "share-photo", src: card.photo_jpeg, alt: petLabel }));
-      }
-      cardNodes.push(h("h2", {}, petLabel));
-
       const storyText = (card.story || "").trim();
-      const redundantFundedStory =
-        wp &&
-        (!storyText ||
-          storyText.replace(/\.$/, "") === `${petLabel} is helping feed ${wp.name}` ||
-          storyText.startsWith(`${petLabel} is meeting ${wp.name}`));
-      if (storyText && !redundantFundedStory) {
-        cardNodes.push(h("p", {}, storyText));
-      }
 
       if (wp) {
         const goalCents = wp.goal_cents || wp.daily_cost_cents * 30;
@@ -2553,13 +2541,48 @@ export class App {
         const ageMonths = wp.age_months ?? 36;
         const pWait100 = wp.p_wait_100 ?? 0.5;
         const fairnessSlot = isFairnessProtectedAge(ageMonths) && pWait100 < 0.35;
-        const whyLine = waitRateSentence(pWait100, fairnessSlot);
+        const dailyCostCents = wp.daily_cost_cents || DEFAULT_DAILY_COST_CENTS;
 
-        const progressText = h(
-          "p",
-          { id: "share-progress" },
-          `30 days of care: ${formatMoney(goalCents)}. Funded so far: ${formatMoney(fundedCents)}. (${wp.rescue_name})`,
+        // First screen: the waiting pet comes first (title + large photo), then one short progress
+        // line, then the donate button. The sender's photo is condensed to one "Sent by" line.
+        const cardNodes: Node[] = [
+          h("h1", { id: "share-waiting-name", class: "share-title" }, `Help feed ${wp.name}`),
+          h("p", { class: "share-sent-by", id: "share-sent-by" }, `Sent by ${petLabel}'s family`),
+        ];
+        if (wp.photo_url) {
+          cardNodes.push(
+            h("img", {
+              class: "share-hero-photo",
+              id: "share-waiting-photo",
+              src: wp.photo_url,
+              alt: `${wp.name}, ${wp.species === 2 ? "cat" : "dog"} waiting at ${wp.rescue_name}`,
+            }),
+          );
+        }
+
+        // Model reason directly under the photo, so the first screen shows why this pet was picked.
+        cardNodes.push(
+          h("p", { id: "share-why-line", class: "share-why-line" }, waitRateShortSentence(pWait100, fairnessSlot)),
         );
+
+        // "[Sender] is helping feed [Pet]" is only true when a gift is attached to THIS card.
+        // The card row stores that fact: a recorded (not held) gift publishes the card with the
+        // helping story; Skip and held gifts publish the neutral "met" story. The waiting pet's
+        // total (funded_cents) is not proof, because other cards or visitors may have funded it.
+        const helpingSentence = `${petLabel} is helping feed ${wp.name}`;
+        const neutralSentence = `${petLabel} met ${wp.name}, who is still waiting.`;
+        const cardHasGift = storyText.replace(/\.$/, "") === helpingSentence;
+        cardNodes.push(
+          h(
+            "p",
+            { id: "share-helping-line", class: cardHasGift ? "gap-banner share-relation" : "share-relation share-relation-neutral" },
+            cardHasGift ? helpingSentence : neutralSentence,
+          ),
+        );
+
+        const progressLine = (funded: number, goal: number) =>
+          `Funded so far: ${formatMoney(funded)} of ${formatMoney(goal)} · ${wp.rescue_name}`;
+        const progressText = h("p", { id: "share-progress", class: "share-progress" }, progressLine(fundedCents, goalCents));
         const progressFill = h("div", { class: "progress-fill", id: "share-progress-fill", style: `width:${pctFunded}%` });
         const progressBar = h(
           "div",
@@ -2574,41 +2597,40 @@ export class App {
           },
           progressFill,
         );
-
-        const waitingHeadNodes: Node[] = [];
-        if (wp.photo_url) {
-          waitingHeadNodes.push(
-            h("img", {
-              class: "waiting-photo",
-              id: "share-waiting-photo",
-              src: wp.photo_url,
-              alt: `${wp.name}, ${wp.species === 2 ? "cat" : "dog"}`,
-            }),
-          );
-        }
-        waitingHeadNodes.push(
-          h(
-            "div",
-            {},
-            h("span", { class: "badge-demo" }, "Waiting rescue pet (demo)"),
-            h("h3", { id: "share-waiting-name" }, wp.name),
-            h("p", { class: "hint" }, wp.rescue_name),
-          ),
-        );
-
         cardNodes.push(
-          h("p", { id: "share-helping-line", class: "gap-banner" }, `${petLabel} is helping feed ${wp.name}`),
           h(
             "article",
-            { class: "panel waiting-card", id: "share-waiting-pet", "data-waiting-pet-id": wp.id },
-            h("div", { class: "waiting-head" }, ...waitingHeadNodes),
-            h("p", { id: "share-why-line" }, whyLine),
+            { class: "waiting-card share-progress-block", id: "share-waiting-pet", "data-waiting-pet-id": wp.id },
             progressText,
             progressBar,
           ),
         );
 
         const makeOneSecondary = h("a", { class: "button button-quiet", href: "/start", id: "share-make-one" }, "Make one for your pet");
+        const belowFold: Node[] = [
+          h(
+            "p",
+            { class: "hint", id: "share-cost-assumption" },
+            `Demo assumption: ${formatMoney(dailyCostCents)}/day, so ${formatMoney(goalCents)} covers 30 days of care. This is a demo figure, not a measured cost.`,
+          ),
+          h("p", { class: "sim-pill" }, "Simulated demo card. No real money moved."),
+        ];
+        const storyIsGenerated =
+          !storyText ||
+          storyText.replace(/\.$/, "") === helpingSentence ||
+          storyText === neutralSentence ||
+          storyText.startsWith(`${petLabel} is meeting ${wp.name}`);
+        if (!storyIsGenerated) belowFold.push(h("p", { id: "share-story" }, storyText));
+        if (card.photo_jpeg) {
+          belowFold.push(
+            h(
+              "figure",
+              { class: "share-sender-photo" },
+              h("img", { class: "share-photo", src: card.photo_jpeg, alt: `${petLabel}, the pet whose family sent this card` }),
+              h("figcaption", { class: "hint" }, `${petLabel}, sent by ${petLabel}'s family`),
+            ),
+          );
+        }
 
         if (fundedCents >= goalCents) {
           cardNodes.push(
@@ -2623,13 +2645,14 @@ export class App {
                 makeOneSecondary,
               ),
             ),
+            ...belowFold,
           );
           host.replaceChildren(...cardNodes);
           return;
         }
 
         const donateHost = h("div", { id: "share-donate-host" });
-        cardNodes.push(donateHost);
+        cardNodes.push(donateHost, ...belowFold);
         host.replaceChildren(...cardNodes);
 
         const waitingPetModel: WaitingPet = {
@@ -2640,7 +2663,7 @@ export class App {
           rescueId: (wp.rescue_id as RescueId) || "raintree",
           rescueName: wp.rescue_name,
           photoUrl: wp.photo_url || "",
-          dailyCostCents: wp.daily_cost_cents || DEFAULT_DAILY_COST_CENTS,
+          dailyCostCents,
           goalCents,
           fundedCents,
           pWait100,
@@ -2657,7 +2680,7 @@ export class App {
           secondaryAction: makeOneSecondary,
           onFunded: (update) => {
             const newPct = Math.min(100, Math.round((update.fundedCents / Math.max(1, update.goalCents)) * 100));
-            progressText.textContent = `30 days of care: ${formatMoney(update.goalCents)}. Funded so far: ${formatMoney(update.fundedCents)}. (${wp.rescue_name})`;
+            progressText.textContent = progressLine(update.fundedCents, update.goalCents);
             progressBar.setAttribute("aria-valuenow", String(update.fundedCents));
             progressBar.setAttribute("aria-valuemax", String(update.goalCents));
             progressFill.style.width = `${newPct}%`;
@@ -2665,6 +2688,16 @@ export class App {
         });
         return;
       }
+
+      const cardNodes: Node[] = [
+        h("h1", {}, "Shared card"),
+        h("p", { class: "sim-pill" }, "Simulated demo card. No real money moved."),
+      ];
+      if (card.photo_jpeg) {
+        cardNodes.push(h("img", { class: "share-photo", src: card.photo_jpeg, alt: petLabel }));
+      }
+      cardNodes.push(h("h2", {}, petLabel));
+      if (storyText) cardNodes.push(h("p", {}, storyText));
 
       cardNodes.push(
         h(

@@ -422,7 +422,7 @@ export async function sendFrozenCardRecord(record: FrozenCardRecord): Promise<Se
   };
 
   if (record.action === "skip") {
-    const saved = await postWrite("/api/cards", { ...cardBase, story: record.storyWithoutGift, waitingPetId: null, formToken: local ? "browser-local" : await fetchFormToken() }, record.openedAt, local);
+    const saved = await postWrite("/api/cards", { ...cardBase, story: record.storyWithoutGift, waitingPetId: pet.id, formToken: local ? "browser-local" : await fetchFormToken() }, record.openedAt, local);
     if (!saved.ok || !saved.path) return { ok: false, reason: "not-recorded" };
     return { ok: true, held: Boolean(saved.held), reasons: saved.reasons ?? [], cardPath: saved.path, amountCents: 0, goalCents: pet.goalCents, fundedCents: pet.fundedCents, remainingCents: Math.max(0, pet.goalCents - pet.fundedCents), receiptText: "Free share card saved (no donation recorded)." };
   }
@@ -493,7 +493,7 @@ export async function publishFrozenCard(record: FrozenCardRecord, held: boolean)
         turnstileToken: record.botToken || LOCAL_BOT_TOKEN,
         honeypot: record.honeypot,
         story: held ? record.storyWithoutGift : record.storyWithGift,
-        waitingPetId: held ? null : pet.id,
+        waitingPetId: pet.id,
         formToken: local ? "browser-local" : await fetchFormToken(),
       },
       record.openedAt,
@@ -572,7 +572,7 @@ export async function mountFundraisingForm(
       return;
     }
     const days = formatDaysForAmount(cents, pet.dailyCostCents);
-    daysNote.textContent = `${formatMoney(cents)} covers ${days} of care for ${pet.name} (${formatMoney(pet.dailyCostCents)}/day). Simulated.`;
+    daysNote.textContent = `${formatMoney(cents)} covers ${days} of care for ${pet.name} (${formatMoney(pet.dailyCostCents)}/day, demo assumption). Simulated.`;
   };
 
   const presetRow = h("div", { class: "choice-row" });
@@ -895,7 +895,7 @@ export async function mountShareDonationForm(
       return;
     }
     const days = formatDaysForAmount(cents, pet.dailyCostCents);
-    daysNote.textContent = `${formatMoney(cents)} covers ${days} of care for ${pet.name} (${formatMoney(pet.dailyCostCents)}/day). Simulated.`;
+    daysNote.textContent = `${formatMoney(cents)} covers ${days} of care for ${pet.name} (${formatMoney(pet.dailyCostCents)}/day, demo assumption). Simulated.`;
   };
 
   const presetRow = h("div", { class: "choice-row" });
@@ -915,25 +915,29 @@ export async function mountShareDonationForm(
   const humanRow = localCheck() ? h("label", { class: "choice" }, human, "I am a person submitting a simulated gift. (Demo bot check.)") : null;
 
   const submitBtn = h("button", { type: "submit", class: "button", id: "fund-submit" }, `Help feed ${pet.name} (demo)`) as HTMLButtonElement;
-  const actionsRow = h("div", { class: "actions" }, submitBtn, options.secondaryAction ?? null);
+  // Share card: the primary donate button comes right after the amount and bot check so it is
+  // fully visible on the first 390x844 screen; optional name, notes and the secondary link follow.
+  const actionsRow = h("div", { class: "actions share-donate-actions" }, submitBtn);
+  const secondaryRow = options.secondaryAction ? h("div", { class: "actions share-secondary-actions" }, options.secondaryAction) : null;
 
   const form = h(
     "form",
-    { class: "stack-form fund-form", id: "fundraising-form", "data-waiting-pet-id": pet.id },
-    h("p", { class: "sim-pill" }, "Simulated. No money moves."),
+    { class: "stack-form fund-form share-fund-form", id: "fundraising-form", "data-waiting-pet-id": pet.id },
     h(
       "fieldset",
       {},
       h("legend", {}, `Support ${pet.name}'s 30-day care (simulated)`),
       presetRow,
       h("label", { class: "field fund-other-wrap", hidden: "true" }, "Other amount (US dollars)", customInput),
-      daysNote,
     ),
-    h("label", { class: "field" }, "Your name on the receipt (optional)", nameInput),
     honeypotWrap,
     localCheck() ? humanRow : widget,
-    h("p", { class: "demo-payment-note", id: "demo-payment-note" }, h("strong", {}, "Demo payment. No card needed. No money moves.")),
     actionsRow,
+    daysNote,
+    h("label", { class: "field" }, "Your name on the receipt (optional)", nameInput),
+    h("p", { class: "sim-pill" }, "Simulated. No money moves."),
+    h("p", { class: "demo-payment-note", id: "demo-payment-note" }, h("strong", {}, "Demo payment. No card needed. No money moves.")),
+    secondaryRow,
     status,
   );
 

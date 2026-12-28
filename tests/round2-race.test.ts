@@ -238,7 +238,11 @@ test("narrowed /card: frozen skip photo, one gift on double-click, no in-card pe
       await page.waitFor("document.getElementById('free-share-link') !== null && window.__cardPayloads.length >= 1", 15000);
       const payloads = await page.eval<any[]>("window.__cardPayloads");
       const skipCard = payloads[payloads.length - 1];
-      assert.equal(skipCard.waitingPetId, null);
+      // P2 (Codex 8130241672): Skip keeps the chosen waiting pet on the saved card (association, not a donation).
+      const checkoutBodies = await page.eval<any[]>("window.__checkoutBodies");
+      assert.equal(checkoutBodies.length, 1);
+      assert.equal(typeof skipCard.waitingPetId, "string");
+      assert.equal(skipCard.waitingPetId, checkoutBodies[0].waitingPetId, "skip card must keep the waiting pet chosen on /start");
       assert.ok(typeof skipCard.photoJpeg === "string" && skipCard.photoJpeg.startsWith("data:image/jpeg"));
     });
   } finally {

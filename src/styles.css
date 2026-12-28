@@ -360,3 +360,46 @@ h1[tabindex="-1"]:focus { outline: none; }
   border-radius: 10px;
   background: #efe4d2;
 }
+
+/* Shared card /c/:id — waiting pet first, donate button on the first 390x844 screen. */
+.share-page { display: grid; gap: 10px; }
+.share-page h1.share-title { font-size: 1.9rem; margin: 0; }
+.share-sent-by { margin: 0; color: var(--muted); font-size: 0.95rem; }
+.share-hero-photo {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  height: 250px;
+  /* Fill the frame: portrait photos (Tessa) no longer leave empty bands on both sides.
+     Anchored to the top so the pet's head is never cropped. */
+  object-fit: cover;
+  object-position: center top;
+  border-radius: 16px;
+  background: #efe4d2;
+}
+.share-why-line { margin: 0; font-weight: 600; }
+.share-relation { margin: 0; }
+.share-relation-neutral { color: var(--muted); font-weight: 600; }
+.share-progress-block { gap: 6px; }
+.share-progress { margin: 0; font-weight: 600; }
+.share-fund-form { gap: 8px; }
+.share-fund-form fieldset { margin: 0; padding: 6px 10px 8px; border: 1px solid var(--line); border-radius: 12px; }
+.share-donate-actions { margin: 4px 0; }
+.share-secondary-actions { margin: 4px 0; }
+.share-sender-photo { margin: 8px 0 0; }
+.share-sender-photo img { max-width: 160px; border-radius: 12px; }
+@media (max-width: 440px) {
+  .share-hero-photo { height: 230px; }
+}
+
+/* Package C small fixes (Claude 8130661389): clearer gaps between the photo, the model reason,
+   the relation sentence, the progress block and the amount box. The card body is a plain div
+   inside .share-page, so the gaps are margins on the blocks themselves. On phones the photo is
+   16px shorter (top-anchored crop, head kept) so the donate button stays inside 390x844. */
+.share-hero-photo { margin-bottom: 12px; }
+.share-why-line { margin-bottom: 12px; }
+.share-relation { margin-bottom: 14px; }
+.share-progress-block { margin-bottom: 16px; }
+@media (max-width: 440px) {
+  .share-hero-photo { height: 214px; }
+}

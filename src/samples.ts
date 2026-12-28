@@ -202,7 +202,7 @@ export const CREDITS = [
   },
   {
     file: "Orange_tabby_cat_sitting_on_fallen_leaves-Hisashi-01A.jpg",
-    author: "Hisashi from Japan (derivative work)",
+    author: "Hisashi from Japan; derivative work by Caspian blue",
     license: "CC BY-SA 2.0",
     url: "https://commons.wikimedia.org/wiki/File:Orange_tabby_cat_sitting_on_fallen_leaves-Hisashi-01A.jpg",
     note: "Resized for demo waiting pet listing (Nori).",

@@ -298,7 +298,7 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
         /^(Likely to wait\. |May wait longer than most\. )?In past listings like this, about [13457] in 10 were still waiting after 100 days\.$|^Shown by our fairness rule\. The model often misses pets this age\.$/,
       );
       assert.ok(!rateText.includes("%"), "must not show raw percentage");
-      assert.match((await page.text("#waiting-pet-goal")) || "", /30 days of care: \$15\. Funded so far: \$0\./);
+      assert.match((await page.text("#waiting-pet-goal")) || "", /30 days of care: \$15 \(\$0\.50\/day, demo assumption\)\. Funded so far: \$0\./);
       const whyText = (await page.eval<string>("document.getElementById('why-this-pet')?.innerText || ''")) || "";
       assert.equal(/short-hair|adoption fee|listing text is brief|seniors often wait longer/i.test(whyText), false);
       const presetText = (await page.eval<string>("[...document.querySelectorAll('.choice-row .choice')].map((n) => n.textContent).join(' | ')")) || "";
@@ -346,8 +346,11 @@ test("fundraising flow acceptance criteria (390px, <60s, skip, P1 update, simula
       await page.click("#free-share-link");
       await page.waitFor("location.pathname.startsWith('/c/') && document.getElementById('share-make-one') !== null", 15000);
 
-      const helping = await page.eval<boolean>("document.getElementById('share-helping-line') !== null");
-      assert.equal(helping, false, "skipped card must not render #share-helping-line");
+      // P2 (Codex 8130241672): a skipped card now keeps its waiting pet, so it renders the relation
+      // line. That line must be the neutral "met ..., who is still waiting." sentence, never "helping".
+      const relation = await page.eval<string>("document.getElementById('share-helping-line')?.textContent?.trim() || ''");
+      assert.match(relation, / met .+, who is still waiting\.$/, "skipped card relation must be the neutral sentence: " + relation);
+      assert.equal(await page.eval<boolean>("document.getElementById('share-waiting-pet') !== null"), true, "skipped card must keep the waiting-pet panel");
       const bodyText = await page.eval<string>("document.body.innerText");
       assert.ok(!/is helping feed/i.test(bodyText), "skipped card must not contain 'is helping feed'");
     });

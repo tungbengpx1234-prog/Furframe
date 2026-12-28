@@ -411,7 +411,7 @@ test("Browser 390px on local Worker + D1: share card donate (<30s), double-click
     assert.ok(targetUrl, "Chrome CDP target did not open");
     page = await CdpPage.open(targetUrl);
     await page.send("Page.enable");
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: process.env.FURFRAME_EVIDENCE_DIR ? 1 : 2, mobile: true });
 
     await page.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `
@@ -458,7 +458,7 @@ test("Browser 390px on local Worker + D1: share card donate (<30s), double-click
       };
     })()`);
 
-    assert.equal(cardCheck.waitingName, "Tessa");
+    assert.equal(cardCheck.waitingName, "Help feed Tessa");
     assert.equal(cardCheck.photoSrc, "/samples/tessa-mixed.jpg");
     assert.ok(cardCheck.whyLine.length > 15, "Expected 1-line why-picked explanation");
     assert.ok(cardCheck.progress.includes("$15") && cardCheck.progress.includes("$0"));
@@ -467,6 +467,49 @@ test("Browser 390px on local Worker + D1: share card donate (<30s), double-click
     assert.equal(cardCheck.secondaryText, "Make one for your pet");
     assert.equal(cardCheck.secondaryQuiet, true);
     assert.equal(cardCheck.hasLiteAppeal, false, "Lite appeal line must be removed from share card");
+
+    // First 390x844 screen, no scroll: Tessa title + large photo first, short progress, donate button fully inside viewport.
+    const firstScreen = await page.eval<{
+      scrollY: number; vw: number; vh: number; title: string; sentBy: string; relation: string;
+      hero: { top: number; bottom: number; width: number; height: number };
+      submit: { top: number; bottom: number; left: number; right: number };
+      senderPhotoVisibleAboveHero: boolean;
+    }>(`(() => {
+      const rect = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; };
+      const hero = rect('share-waiting-photo');
+      const sender = document.querySelector('img.share-photo');
+      const senderRect = sender ? sender.getBoundingClientRect() : null;
+      return {
+        scrollY: window.scrollY,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        title: document.querySelector('h1')?.textContent?.trim() || '',
+        sentBy: document.getElementById('share-sent-by')?.textContent?.trim() || '',
+        relation: document.getElementById('share-helping-line')?.textContent?.trim() || '',
+        hero,
+        submit: rect('fund-submit'),
+        senderPhotoVisibleAboveHero: Boolean(senderRect && senderRect.height > 0 && senderRect.top < hero.top),
+      };
+    })()`);
+    assert.equal(firstScreen.vw, 390);
+    assert.equal(firstScreen.vh, 844);
+    assert.equal(firstScreen.scrollY, 0);
+    assert.equal(firstScreen.title, "Help feed Tessa");
+    assert.equal(firstScreen.sentBy, "Sent by Mochi's family");
+    assert.equal(firstScreen.senderPhotoVisibleAboveHero, false, "Sender photo must not appear above Tessa");
+    assert.ok(firstScreen.hero.height >= 180, `Tessa photo should be large, got ${firstScreen.hero.height}px`);
+    assert.ok(firstScreen.hero.top >= 0 && firstScreen.hero.bottom <= 844, "Tessa photo must be in the first screen");
+    assert.ok(
+      firstScreen.submit.top >= 0 && firstScreen.submit.bottom <= 844 && firstScreen.submit.left >= 0 && firstScreen.submit.right <= 390,
+      `Donate button must be fully inside the 390x844 viewport without scrolling: ${JSON.stringify(firstScreen.submit)}`,
+    );
+    if (process.env.FURFRAME_EVIDENCE_DIR) {
+      const shot = await page.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      const { writeFileSync, mkdirSync } = await import("node:fs");
+      mkdirSync(process.env.FURFRAME_EVIDENCE_DIR, { recursive: true });
+      writeFileSync(join(process.env.FURFRAME_EVIDENCE_DIR, "05-share-card-first-screen-390x844.png"), Buffer.from(shot.data, "base64"));
+      writeFileSync(join(process.env.FURFRAME_EVIDENCE_DIR, "05-share-card-first-screen-390x844.json"), JSON.stringify(firstScreen, null, 2) + "\n");
+    }
 
     // Double-click #fund-submit rapidly
     await sleep(120);
@@ -559,4 +602,267 @@ test("Dev server /api/waiting-pets returns 200 with unique-photo demo pets (no 4
     killTree(viteProc);
     await sleep(200);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Package A fixes after Codex review 8129821695 (issue #18)
+// ---------------------------------------------------------------------------
+import { stripTypeScriptTypes } from "node:module";
+import { readFileSync } from "node:fs";
+import { build as esbuildBuild } from "esbuild";
+import { Readable } from "node:stream";
+
+type FakeNode = {
+  tag: string;
+  attrs: Record<string, unknown>;
+  children: (FakeNode | string)[];
+  replaceChildren: (...next: (FakeNode | string)[]) => void;
+  setAttribute: (k: string, v: string) => void;
+  style: Record<string, string>;
+};
+
+function fakeEl(tag: string, attrs: Record<string, unknown> = {}, ...children: unknown[]): FakeNode {
+  const node: FakeNode = {
+    tag,
+    attrs,
+    children: children.filter((c) => c !== null && c !== undefined) as (FakeNode | string)[],
+    replaceChildren(...next) {
+      this.children = next;
+    },
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    style: {},
+  };
+  return node;
+}
+function fakeText(n: FakeNode | string | null): string {
+  if (n === null || n === undefined) return "";
+  if (typeof n === "string") return n;
+  return n.children.map(fakeText).join(" | ");
+}
+function fakeById(n: FakeNode | string | null, id: string): FakeNode | null {
+  if (!n || typeof n !== "object") return null;
+  if (n.attrs?.id === id) return n;
+  for (const c of n.children) {
+    const hit = fakeById(c, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+function fakeFind(n: FakeNode | string | null, pred: (x: FakeNode) => boolean, out: FakeNode[] = []): FakeNode[] {
+  if (!n || typeof n !== "object") return out;
+  if (pred(n)) out.push(n);
+  for (const c of n.children) fakeFind(c, pred, out);
+  return out;
+}
+
+async function renderShareWithFakeDom(card: Record<string, unknown>) {
+  const source = readFileSync(join(process.cwd(), "src", "app.ts"), "utf8");
+  const start = source.indexOf("  private async loadShare(");
+  const end = source.indexOf("\n}\n\nfunction money(", start);
+  assert.ok(start >= 0 && end > start, "loadShare method not found");
+  const method = source.slice(start, end).replace("private async loadShare", "async loadShare");
+  const code = stripTypeScriptTypes("class Harness {\n" + method + "\n}", { mode: "strip" });
+  let mounts = 0;
+  const Harness = new Function(
+    "h",
+    "fetch",
+    "localCard",
+    "localWaitingPetById",
+    "isFairnessProtectedAge",
+    "waitRateSentence",
+    "waitRateShortSentence",
+    "formatMoney",
+    "DEFAULT_DAILY_COST_CENTS",
+    "clearMoneyWidgets",
+    "mountShareDonationForm",
+    code + ";return Harness;",
+  )(
+    fakeEl,
+    async () => ({ ok: true, json: async () => card }),
+    () => null,
+    () => null,
+    () => false,
+    () => "Fixed why-line for isolated presentation check.",
+    () => "About 7 in 10 similar pets were still waiting after 100 days.",
+    (cents: number) => "$" + (cents / 100).toFixed(cents % 100 === 0 ? 0 : 2),
+    50,
+    () => {},
+    async () => {
+      mounts += 1;
+    },
+  ) as new () => { loadShare: (id: string, host: FakeNode) => Promise<void> };
+  const host = fakeEl("div");
+  await new Harness().loadShare("synthetic-card", host);
+  return { host, mounts };
+}
+
+function syntheticCard(story: string, funded: number) {
+  return {
+    pet_name: "Mochi",
+    story,
+    photo_jpeg: "data:image/jpeg;base64,AA==",
+    waiting_pet: {
+      id: "wait-tessa",
+      name: "Tessa",
+      species: 1,
+      age_months: 36,
+      rescue_id: "raintree",
+      rescue_name: "Rain Tree Shelter (demo)",
+      daily_cost_cents: 50,
+      goal_cents: 1500,
+      funded_cents: funded,
+      p_wait_100: 0.8,
+      photo_url: "/samples/tessa-mixed.jpg",
+    },
+  };
+}
+
+test("Share card copy: skipped card at $0 total shows the neutral 'met' sentence, not 'helping'", async () => {
+  const { host, mounts } = await renderShareWithFakeDom(syntheticCard("Mochi met Tessa, who is still waiting.", 0));
+  const text = fakeText(host);
+  assert.equal(mounts, 1);
+  assert.equal(fakeText(fakeById(host, "share-helping-line")), "Mochi met Tessa, who is still waiting.");
+  assert.equal(text.includes("helping feed"), false, "Skipped card must not say 'helping feed': " + text);
+});
+
+test("Share card copy: skipped card while another card already funded $3 still shows the neutral 'met' sentence", async () => {
+  const { host, mounts } = await renderShareWithFakeDom(syntheticCard("Mochi met Tessa, who is still waiting.", 300));
+  const text = fakeText(host);
+  assert.equal(mounts, 1);
+  assert.equal(fakeText(fakeById(host, "share-helping-line")), "Mochi met Tessa, who is still waiting.");
+  assert.equal(text.includes("helping feed"), false, "Skipped card must not borrow another gift's 'helping': " + text);
+});
+
+test("Share card copy: card with its own recorded gift shows 'Mochi is helping feed Tessa' once", async () => {
+  const { host, mounts } = await renderShareWithFakeDom(syntheticCard("Mochi is helping feed Tessa.", 300));
+  const text = fakeText(host);
+  assert.equal(mounts, 1);
+  assert.equal(fakeText(fakeById(host, "share-helping-line")), "Mochi is helping feed Tessa");
+  assert.equal(text.split("helping feed").length - 1, 1, "Helping sentence should appear once: " + text);
+});
+
+test("Share card layout order: Tessa title and large photo first, sender condensed to 'Sent by Mochi's family'", async () => {
+  const { host } = await renderShareWithFakeDom(syntheticCard("Mochi is helping feed Tessa.", 0));
+  const order: string[] = [];
+  const walk = (n: FakeNode | string) => {
+    if (typeof n === "string") return;
+    if (n.attrs?.id) order.push(String(n.attrs.id));
+    n.children.forEach(walk);
+  };
+  walk(host);
+  const idx = (id: string) => order.indexOf(id);
+  assert.ok(idx("share-waiting-name") >= 0);
+  assert.equal(fakeText(fakeById(host, "share-waiting-name")), "Help feed Tessa");
+  assert.equal(fakeText(fakeById(host, "share-sent-by")), "Sent by Mochi's family");
+  assert.ok(idx("share-waiting-name") < idx("share-waiting-photo"));
+  assert.ok(idx("share-waiting-photo") < idx("share-progress"));
+  assert.ok(idx("share-progress") < idx("share-donate-host"));
+  const hero = fakeById(host, "share-waiting-photo");
+  assert.equal(hero?.attrs.class, "share-hero-photo");
+  const senderImgs = fakeFind(host, (n) => n.tag === "img" && n.attrs.class === "share-photo");
+  assert.equal(senderImgs.length, 1);
+  assert.ok(idx("share-donate-host") < order.length);
+  const text = fakeText(host);
+  assert.ok(text.includes("Demo assumption: $0.50/day"), "Cost must be labeled as a demo assumption: " + text);
+  assert.equal(text.includes("Shared card"), false);
+});
+
+async function withDevApi<T>(fn: (api: {
+  request: (path: string, body?: unknown) => Promise<{ status: number; body: any }>;
+  ledger: () => any[];
+}) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "furframe-dev-api-"));
+  const previousCwd = process.cwd();
+  const originalFetch = globalThis.fetch;
+  const built = await esbuildBuild({
+    entryPoints: [join(previousCwd, "server", "dev-api.ts")],
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "esm",
+    logLevel: "silent",
+  });
+  process.chdir(dir);
+  try {
+    const { devApi } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64"));
+    let handler: any;
+    devApi().configureServer({ middlewares: { use(fn: any) { handler = fn; } } });
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      assert.match(String(input), /^https:\/\/challenges\.cloudflare\.com\/turnstile\/v0\/siteverify$/);
+      return Response.json({ success: true });
+    }) as typeof fetch;
+    const request = async (path: string, body?: unknown) => {
+      const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []) as any;
+      req.url = path;
+      req.method = body ? "POST" : "GET";
+      req.headers = { origin: "http://127.0.0.1:5183", host: "127.0.0.1:5183" };
+      let result: any;
+      const res = {
+        statusCode: 200,
+        setHeader() {},
+        end(text: string) {
+          result = { status: this.statusCode, body: JSON.parse(text) };
+        },
+      };
+      await handler(req, res, () => {
+        throw new Error("Unexpected next");
+      });
+      return result;
+    };
+    const ledger = () => JSON.parse(readFileSync(join(dir, ".dev-data", "ledger.json"), "utf8")).ledger as any[];
+    const token = async () => {
+      const t = await request("/api/form-token");
+      const p = join(dir, ".dev-data", "ledger.json");
+      const fixture = JSON.parse(readFileSync(p, "utf8"));
+      fixture.tokens.find((x: any) => x.id === t.body.id).issuedAt -= 5000;
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(p, JSON.stringify(fixture));
+      return t.body.id as string;
+    };
+    return await fn({ request: Object.assign(request, { token }), ledger });
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.chdir(previousCwd);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("Dev API checkout: same idempotency key with a changed amount or pet returns 409; exact replay returns the old receipt", async () => {
+  await withDevApi(async (api: any) => {
+    const base = { rescueId: "raintree", petName: "Synthetic sender", displayName: "Synthetic contributor", waitingPetId: "wait-tessa", amountCents: 300, turnstileToken: "synthetic-ok" };
+    const first = await api.request("/api/checkout", { ...base, formToken: await api.request.token(), idempotencyKey: "dev-identity-key" });
+    assert.equal(first.status, 200);
+    assert.equal(first.body.amountCents, 300);
+    const replay = await api.request("/api/checkout", { ...base, formToken: "unused", idempotencyKey: "dev-identity-key" });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.id, first.body.id);
+    const changedAmount = await api.request("/api/checkout", { ...base, amountCents: 500, formToken: "unused", idempotencyKey: "dev-identity-key" });
+    assert.equal(changedAmount.status, 409, "Same key, $3 -> $5 must be 409");
+    const changedPet = await api.request("/api/checkout", { ...base, waitingPetId: "wait-bruno", formToken: "unused", idempotencyKey: "dev-identity-key" });
+    assert.equal(changedPet.status, 409, "Same key, Tessa -> Bruno must be 409");
+    const rows = api.ledger().filter((r: any) => r.kind === "donation");
+    assert.equal(rows.length, 1, "Mismatch must not write a ledger row");
+    assert.equal(rows[0].requested_amount_cents, 300);
+  });
+});
+
+test("Dev API checkout: capped gift replays on exact retry of the original requested amount, 409 for the capped amount", async () => {
+  await withDevApi(async (api: any) => {
+    const base = { rescueId: "raintree", petName: "Synthetic sender", displayName: "Synthetic contributor", turnstileToken: "synthetic-ok" };
+    const seed = await api.request("/api/checkout", { ...base, waitingPetId: "wait-nori", amountCents: 1200, formToken: await api.request.token(), idempotencyKey: "dev-cap-seed" });
+    assert.equal(seed.status, 200, JSON.stringify(seed.body));
+    const capped = await api.request("/api/checkout", { ...base, waitingPetId: "wait-nori", amountCents: 500, formToken: await api.request.token(), idempotencyKey: "dev-cap-key" });
+    assert.equal(capped.status, 200, JSON.stringify(capped.body));
+    assert.equal(capped.body.amountCents, 300, "Gift should be capped to the remaining $3");
+    const replay = await api.request("/api/checkout", { ...base, waitingPetId: "wait-nori", amountCents: 500, formToken: "unused", idempotencyKey: "dev-cap-key" });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.id, capped.body.id);
+    assert.equal(replay.body.amountCents, 300);
+    const cappedAmountRetry = await api.request("/api/checkout", { ...base, waitingPetId: "wait-nori", amountCents: 300, formToken: "unused", idempotencyKey: "dev-cap-key" });
+    assert.equal(cappedAmountRetry.status, 409, "Retry with the capped amount is a different original request");
+    const rows = api.ledger().filter((r: any) => r.kind === "donation");
+    assert.equal(rows.length, 2);
+  });
 });

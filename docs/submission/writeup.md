@@ -98,6 +98,8 @@ Scaling: past the free Worker quota, Workers Paid is $5 per month including 10 m
 
 Funds raised versus cost (illustrative assumptions, not a forecast): 3% of 1,000 users giving $3 is about $90 a month against about $0 cost; a pessimistic 1% giving $2 is about $20. Any funds raised are margin.
 
+Care-goal figures in the fundraising demo ($0.50/day, so $15 for 30 days of care) are a demo assumption chosen for the prototype. They are not a measured or sourced cost of caring for a dog or cat.
+
 ## 8. Deployment and privacy
 
 Static Vite build on Cloudflare Workers plus a small Worker for /api/*. First visit: about 6 MB runtime plus the 5.6 MB fast model; the 22 MB precise model loads on request. As a self-contained web component with no server inference, PetFinder.my could embed it as a "check your listing" step (Budget Deployment). Inference is on-device; only published cards and pledge metadata reach D1.

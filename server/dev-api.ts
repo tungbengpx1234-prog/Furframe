@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
 import { demoWaitingPets } from "../shared/fundraising";
-import { heuristicFlags, parseWrite, WRITE_LIMIT, WRITE_WINDOW_MS, type WriteBody } from "../shared/ledger";
+import { heuristicFlags, parseWrite, type CleanWrite, WRITE_LIMIT, WRITE_WINDOW_MS, type WriteBody } from "../shared/ledger";
 import { TURNSTILE_TEST_SECRET, TURNSTILE_TEST_SITE_KEY, verifyTurnstile } from "../shared/turnstile";
 
 type Token = { id: string; issuedAt: number; ipHash: string; used: boolean };
@@ -27,11 +27,38 @@ type Row = {
   photo_jpeg: string | null;
   waiting_pet_id?: string | null;
   idempotency_key?: string | null;
+  /** Original requested amount before the server capped the gift to the remaining goal. */
+  requested_amount_cents?: number | null;
 };
+
+/**
+ * Dev checkout replay identity: the same idempotency key only replays the stored receipt when the
+ * original request matches. The amount is compared with the original requested amount (before the
+ * goal cap), so an exact retry and a capped retry both replay, while a changed amount or pet is a
+ * different gift. Legacy rows without requested_amount_cents fall back to the recorded amount.
+ */
+function devCheckoutMatches(row: Row, incoming: CleanWrite): boolean {
+  if (
+    row.kind !== incoming.kind ||
+    (row.requested_amount_cents ?? row.amount_cents) !== incoming.amountCents ||
+    (row.cadence ?? null) !== (incoming.cadence ?? null) ||
+    (row.pet_name ?? "") !== incoming.petName ||
+    (row.display_name ?? "") !== incoming.displayName ||
+    (row.waiting_pet_id ?? null) !== (incoming.waitingPetId ?? null)
+  ) {
+    return false;
+  }
+  let expectedRescueId: string = incoming.rescueId;
+  if (incoming.waitingPetId) {
+    const pet = demoWaitingPets().find((item) => item.id === incoming.waitingPetId);
+    if (pet) expectedRescueId = pet.rescueId;
+  }
+  return (row.rescue_id ?? null) === expectedRescueId;
+}
 
 type Store = { ledger: Row[]; tokens: Token[]; hits: Hit[] };
 
-const FILE = join(process.cwd(), ".dev-data", "ledger.json");
+const ledgerFile = () => join(process.cwd(), ".dev-data", "ledger.json");
 let chain: Promise<unknown> = Promise.resolve();
 
 function edit<T>(fn: (store: Store) => T | Promise<T>): Promise<T> {
@@ -39,12 +66,12 @@ function edit<T>(fn: (store: Store) => T | Promise<T>): Promise<T> {
     mkdirSync(join(process.cwd(), ".dev-data"), { recursive: true });
     let store: Store = { ledger: [], tokens: [], hits: [] };
     try {
-      store = JSON.parse(readFileSync(FILE, "utf8")) as Store;
+      store = JSON.parse(readFileSync(ledgerFile(), "utf8")) as Store;
     } catch {
       store = { ledger: [], tokens: [], hits: [] };
     }
     const result = await fn(store);
-    writeFileSync(FILE, JSON.stringify(store));
+    writeFileSync(ledgerFile(), JSON.stringify(store));
     return result;
   });
   chain = run.then(
@@ -249,6 +276,9 @@ async function handle(req: import("node:http").IncomingMessage, res: import("nod
   const result = await edit((store) => {
     if (idempotencyKey) {
       const existing = store.ledger.find((row) => row.kind === "donation" && row.idempotency_key === idempotencyKey);
+      if (existing && !devCheckoutMatches(existing, parsed.value)) {
+        return { error: "That idempotency key was already used for a different gift.", status: 409 as const };
+      }
       if (existing) {
         const pet = existing.waiting_pet_id ? demoWaitingPets().find((p) => p.id === existing.waiting_pet_id) : null;
         const fundedCents = pet ? fundedForPet(store.ledger, pet.id) : null;
@@ -273,6 +303,7 @@ async function handle(req: import("node:http").IncomingMessage, res: import("nod
     if (!token || token.used) return { error: "Open the form again, then submit.", status: 400 as const };
 
     let effectiveAmountCents = parsed.value.amountCents;
+    const requestedAmountCents = parsed.value.amountCents;
     let rescueId = parsed.value.rescueId;
     let rescueName = parsed.value.rescueName;
     const waitingPet = parsed.value.waitingPetId ? demoWaitingPets().find((p) => p.id === parsed.value.waitingPetId) : null;
@@ -331,6 +362,7 @@ async function handle(req: import("node:http").IncomingMessage, res: import("nod
       photo_jpeg: parsed.value.photoJpeg,
       waiting_pet_id: parsed.value.waitingPetId,
       idempotency_key: idempotencyKey,
+      requested_amount_cents: requestedAmountCents,
     });
     store.hits.push({ ipHash: "local", createdAt: now });
     const fundedAfter = waitingPet ? fundedForPet(store.ledger, waitingPet.id) : null;
